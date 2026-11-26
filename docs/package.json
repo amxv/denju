@@ -9,7 +9,7 @@
     "preview": "astro preview"
   },
   "dependencies": {
-    "zuedocs": "0.1.26"
+    "zuedocs": "0.1.30"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.4",
