@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 hex.workspace = true
+roxmltree = "0.21.2"
 serde_yaml.workspace = true
 sha2.workspace = true
 similar.workspace = true
@@ -15,6 +16,7 @@ tar.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
 uuid.workspace = true
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 zstd.workspace = true
 
 [dev-dependencies]

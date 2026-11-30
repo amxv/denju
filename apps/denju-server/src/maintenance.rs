@@ -14,6 +14,14 @@ pub(super) async fn gc(config: &ServerConfig, limit: u32) -> Result<(), String> 
         .drain_blob_gc(limit)
         .await
         .map_err(|error| error.message)?;
+    registry
+        .drain_staging_gc(limit)
+        .await
+        .map_err(|e| e.message)?;
+    registry
+        .drain_snapshot_gc(limit)
+        .await
+        .map_err(|e| e.message)?;
     println!("deleted {deleted} canonical blobs");
     Ok(())
 }

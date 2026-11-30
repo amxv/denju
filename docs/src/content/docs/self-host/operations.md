@@ -40,7 +40,7 @@ Use three HTTP surfaces:
 /health/metrics  bounded operational counters and gauges
 ```
 
-Metrics cover request latency, server errors, SSE connections, dirty-set overflow, database/object-store failures, transfer bytes, reconciliation work, outbox lag, and wake-listener state. Request bodies, bearer tokens, presigned URLs, passwords, recovery secrets, and private skill content are not metric payloads.
+Metrics cover request latency, server errors, database/object-store failures, transfer bytes, reconciliation work, and outbox lag. Request bodies, bearer tokens, presigned URLs, passwords, recovery secrets, and private skill content are not metric payloads.
 
 ## Verify object storage
 
@@ -54,9 +54,7 @@ The probe exercises the same generic storage adapter used by the product. The re
 
 ## Recover durable work
 
-Most requests perform small bounded recovery work automatically. If a process dies while durable outbox or follow-latest pack work remains, invoke the protected recovery endpoint with the configured recovery bearer.
-
-The operation is idempotent. It is safe for a scheduler to invoke after downtime, but correctness does not depend on an immortal background worker or a permanent SSE connection.
+Schedule the protected recovery endpoint to drain pending pack releases and reclaim unused storage in bounded batches. The official deployment invokes it daily. Temporary uploads become eligible after seven days without a renewed upload or commit lease. New snapshot objects are eligible only after their grace period and a fresh check of workspace, release, and retained revision references. Historical snapshot keys keep their original retention behavior.
 
 For pack release fanout specifically, operators can also run:
 
@@ -141,6 +139,20 @@ docker run -d --name denju-server --restart unless-stopped \
 On Kubernetes, Nomad, ECS, Fly.io, Vercel, or another container platform, use the same image and environment contract. The platform does not change Denju's registry semantics.
 
 ## Deploy on a container platform
+
+### Host the registry on Boat
+
+Use a dedicated production sandbox with a stable public port. Keep PostgreSQL and object storage outside the sandbox’s development lifecycle. On the sandbox, run the published image with the same restricted runtime settings as any other self-hosted installation. The migration owner belongs only in the one-shot migration process.
+
+```sh
+docker run -d --restart unless-stopped --name denju-registry \
+  --env-file /etc/denju/runtime.env -e PORT=7788 -p 7788:7788 \
+  ghcr.io/amxv/denju-server:vX.Y.Z serve
+```
+
+From the operator machine, expose the service with `boat host <sandbox-id> 7788 --public`. For an always-on service, create the dedicated sandbox with `--no-auto-stop`. Verify readiness after a resume. To use a custom hostname, configure a reverse proxy in front of the Boat HTTPS URL and set `DENJU_PUBLIC_URL` to the hostname clients use. [Boat hosting](https://docs.boat.dev/hosting.md)
+
+### Operate the container
 
 Denju does not require a provider-specific runtime implementation. The official service runs the published container on Vercel; the same image can run anywhere that can provide an HTTP container plus PostgreSQL and S3-compatible storage.
 

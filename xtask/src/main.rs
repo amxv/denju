@@ -8,13 +8,14 @@ use std::{
 };
 
 mod load;
+mod registry_image;
 mod release_artifacts;
 mod release_smoke;
 mod repository_checks;
 mod self_host_smoke;
 mod vercel_context;
 
-const USAGE: &str = "usage: cargo xtask <check|rust|docs|contracts|fuzz|load|release-manifest|release-smoke|self-host-smoke|vercel-context|dev>";
+const USAGE: &str = "usage: cargo xtask <check|rust|docs|contracts|fuzz|load|registry-image|release-manifest|release-smoke|self-host-smoke|vercel-context|dev>";
 
 fn main() -> ExitCode {
     let Some(command) = std::env::args().nth(1) else {
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         "check" => check_all(),
         "rust" => check_rust(),
         "docs" => run("bun", &["run", "docs:check"]),
+        "registry-image" => registry_image::run(&repo_root()),
         "contracts" => match std::env::args().nth(2).as_deref() {
             None => repository_checks::check(&repo_root()),
             Some("--update") => repository_checks::update_contract_artifacts(&repo_root()),
@@ -170,10 +172,6 @@ fn dev_server_env() -> Vec<(&'static str, &'static str)> {
         (
             "DENJU_DATABASE_WORKER_URL",
             "postgresql://denju_worker:denju-worker-dev-only@127.0.0.1:55432/denju",
-        ),
-        (
-            "DENJU_DATABASE_DIRECT_URL",
-            "postgresql://denju_app:denju-app-dev-only@127.0.0.1:55432/denju",
         ),
         (
             "DENJU_DATABASE_MIGRATION_URL",

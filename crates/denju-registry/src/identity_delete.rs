@@ -196,7 +196,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.drain_outbox(256).await;
         Ok(outcome)
     }
 }

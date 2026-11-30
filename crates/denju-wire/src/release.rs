@@ -92,16 +92,3 @@ pub struct SyncReconcileResponse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<crate::QuarantinedResource>,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DirtyResource {
-    pub resource_id: String,
-    pub generation: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SyncHint {
-    Dirty { resources: Vec<DirtyResource> },
-    ResyncAll,
-}

@@ -96,6 +96,9 @@ pub struct PrivateSkillImportResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateSkillCatalog {
+    pub user_id: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub upstream_heads: std::collections::BTreeMap<String, String>,
     pub skills: Vec<PrivateSkill>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<crate::QuarantinedResource>,

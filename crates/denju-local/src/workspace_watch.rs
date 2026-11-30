@@ -22,9 +22,21 @@ impl WorkspaceWatcher {
         let (sender, receiver) = mpsc::channel(64);
         let force_full_scan = Arc::new(AtomicBool::new(false));
         let callback_force_full_scan = force_full_scan.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let full_scan = event.is_err();
+        let mut watcher = notify::recommended_watcher(
+            move |event: notify::Result<notify::Event>| {
+                let full_scan = match event {
+                    Ok(event) if event.need_rescan() => true,
+                    // Reading a skill during capture can itself generate open/read/close
+                    // events. Only a close-after-write is an edit hint.
+                    Ok(event)
+                        if matches!(event.kind, notify::EventKind::Access(kind)
+                        if kind != notify::event::AccessKind::Close(notify::event::AccessMode::Write)) =>
+                    {
+                        return;
+                    }
+                    Ok(_) => false,
+                    Err(_) => true,
+                };
                 if full_scan {
                     callback_force_full_scan.store(true, Ordering::Release);
                 }
@@ -36,7 +48,8 @@ impl WorkspaceWatcher {
                     // turning the watcher callback into an unbounded memory queue.
                     callback_force_full_scan.store(true, Ordering::Release);
                 }
-            })?;
+            },
+        )?;
         watcher.watch(&paths.skills, RecursiveMode::Recursive)?;
         watcher.watch(&paths.generations, RecursiveMode::Recursive)?;
         watcher.watch(&paths.derived, RecursiveMode::Recursive)?;

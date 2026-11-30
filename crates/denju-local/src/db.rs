@@ -8,6 +8,7 @@ use denju_core::OperationId;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::oneshot;
 
+mod remote_cache;
 mod schema;
 mod types;
 
@@ -779,7 +780,7 @@ fn open_connection(path: &Path) -> Result<Connection, LocalDbError> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     connection.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
-    const CURRENT_SCHEMA_VERSION: i64 = 14;
+    const CURRENT_SCHEMA_VERSION: i64 = 15;
     let mut version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > CURRENT_SCHEMA_VERSION {
         return Err(LocalDbError::UnsupportedSchema(version));
@@ -808,6 +809,7 @@ fn open_connection(path: &Path) -> Result<Connection, LocalDbError> {
             11 => MIGRATION_V12,
             12 => MIGRATION_V13,
             13 => MIGRATION_V14,
+            14 => MIGRATION_V15,
             _ => return Err(LocalDbError::UnsupportedSchema(version)),
         };
         connection.execute_batch(migration)?;

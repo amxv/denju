@@ -324,11 +324,31 @@ pub fn build_deterministic_skill_snapshot(
     parent_directory_name: &str,
     entries: &[OwnedSkillEntry],
 ) -> Result<DeterministicSkillSnapshot, SnapshotError> {
+    encode_snapshot(parent_directory_name, entries, 9, Vec::new())
+}
+
+// A Zstandard skippable frame. Existing archives retain their exact v1 digest.
+const PACKAGE_FRAME: &[u8] = b"\x50\x2a\x4d\x18\x08\0\0\0denju-v2";
+
+pub fn build_package_snapshot(
+    name: &str,
+    entries: &[OwnedSkillEntry],
+) -> Result<DeterministicSkillSnapshot, SnapshotError> {
+    crate::validate_package(name, entries).map_err(SnapshotError::Package)?;
+    encode_snapshot(name, entries, 3, PACKAGE_FRAME.to_vec())
+}
+
+fn encode_snapshot(
+    parent_directory_name: &str,
+    entries: &[OwnedSkillEntry],
+    level: i32,
+    prefix: Vec<u8>,
+) -> Result<DeterministicSkillSnapshot, SnapshotError> {
     let manifest = build_skill_manifest(parent_directory_name, entries)?;
     let mut sorted = entries.iter().collect::<Vec<_>>();
     sorted.sort_by(|left, right| left.path().as_bytes().cmp(right.path().as_bytes()));
 
-    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 9)?;
+    let mut encoder = zstd::stream::write::Encoder::new(prefix, level)?;
     encoder.include_checksum(true)?;
     {
         let mut archive = Builder::new(&mut encoder);
@@ -349,11 +369,29 @@ pub fn validate_skill_snapshot(
     expected: &SkillManifest,
     compressed: &[u8],
 ) -> Result<Vec<OwnedSkillEntry>, SnapshotError> {
-    let decoder = zstd::stream::read::Decoder::new(Cursor::new(compressed))?;
+    let package = compressed.strip_prefix(PACKAGE_FRAME);
+    if package.is_some() {
+        crate::check_manifest_budget(expected.entries()).map_err(SnapshotError::Package)?;
+    }
+    let decoder = zstd::stream::read::Decoder::new(Cursor::new(package.unwrap_or(compressed)))?;
     let mut archive = tar::Archive::new(decoder);
     let mut entries = Vec::new();
+    let mut file_sizes = expected
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            if let SkillManifestEntry::File { path, size, .. } = entry {
+                Some((path.as_str(), *size))
+            } else {
+                None
+            }
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
 
     for item in archive.entries()? {
+        if entries.len() >= expected.entries().len() {
+            return Err(SnapshotError::ManifestMismatch);
+        }
         let mut item = item?;
         let path = item.path()?;
         let path = path
@@ -366,6 +404,9 @@ pub fn validate_skill_snapshot(
         }
         let entry_type = item.header().entry_type();
         if entry_type.is_file() {
+            if file_sizes.remove(path.as_str()) != Some(item.size()) {
+                return Err(SnapshotError::ManifestMismatch);
+            }
             let mut bytes = Vec::new();
             item.read_to_end(&mut bytes)?;
             let mode = item.header().mode()?;
@@ -393,6 +434,9 @@ pub fn validate_skill_snapshot(
     let actual = build_skill_manifest(parent_directory_name, &entries)?;
     if &actual != expected {
         return Err(SnapshotError::ManifestMismatch);
+    }
+    if package.is_some() {
+        crate::validate_package(parent_directory_name, &entries).map_err(SnapshotError::Package)?;
     }
     Ok(entries)
 }
@@ -453,6 +497,8 @@ fn component_count(path: &str) -> usize {
 
 #[derive(Debug, Error)]
 pub enum SnapshotError {
+    #[error("invalid skill package: {0}")]
+    Package(String),
     #[error("invalid skill snapshot content: {0}")]
     Skill(#[from] SkillValidationError),
     #[error("invalid semantic tree: {0}")]

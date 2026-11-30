@@ -19,10 +19,10 @@ Old implementation plans and progress artifacts under `tmp/gg/` are historical c
 - `apps/denju/` — CLI + background daemon process wiring.
 - `apps/denju-server/` — registry process wiring.
 - `crates/denju-core/` — pure IDs, paths, Merkle/revision/merge domain logic.
-- `crates/denju-wire/` — versioned JSON, CLI structured output, API/SSE contracts.
+- `crates/denju-wire/` — versioned JSON, CLI structured output, API contracts.
 - `crates/denju-sync/` — deterministic synchronization state machine, no I/O.
 - `crates/denju-local/` — SQLite, filesystem generations, watchers, projections, OS services.
-- `crates/denju-client/` — HTTPS/SSE/auth/object-transfer client.
+- `crates/denju-client/` — HTTPS/auth/object-transfer client.
 - `crates/denju-registry/` — registry use cases, PostgreSQL, S3, search, outbox.
 - `crates/denju-testkit/` — shared deterministic fixtures only.
 - `scripts/scoped_verify.py` — zero-build-cost package selection for the fast agent verification loop.
@@ -112,5 +112,7 @@ For line-count feedback (locally or with `boatparty run -- locguard`), `locguard
 - Preserve the single Rust implementation path on `main`; no Go or Agentbox fallback.
 
 ### Docs deployment
+
+Deploy both Denju projects through the Gmail Vercel account. Use `vercel-gmail` with scope `ashraymalleshs-projects`. The docs project is `denju-docs` and the registry project is `denju-registry`. Check the linked project and team before deploying. CI uses separate project credentials for the two destinations.
 
 The Docs GitHub Actions workflow deploys production only for the watched site paths; Vercel Git auto-deployments and `ignoreCommand` stay disabled. It uses the project-scoped `VERCEL_DOCS_TOKEN` Actions secret and `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` Actions variables. Keep the separate `VERCEL_TOKEN` and Vercel ID **secrets** for registry release deployments untouched. Check Astro on the sandbox with `boatparty run docs`; builds run in CI.

@@ -210,10 +210,9 @@ impl Registry {
         .execute(&mut *tx)
         .await
         .map_err(internal_api_error)?;
-        crate::outbox::enqueue_resource_wake(&mut tx, resource_id.as_uuid(), outcome.generation)
+        crate::outbox::record_resource_change(&mut tx, resource_id.as_uuid(), outcome.generation)
             .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 }

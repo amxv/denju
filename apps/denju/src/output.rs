@@ -280,10 +280,10 @@ pub(crate) fn setup_text(outcome: &SetupOutcome) -> String {
 }
 
 pub(crate) fn status_text(outcome: &StatusOutcome) -> String {
-    if outcome.resources.is_empty() && outcome.forks.is_empty() && outcome.packs.is_empty() {
-        return "Denju is healthy.".to_owned();
-    }
     let mut lines = Vec::new();
+    if outcome.resources.is_empty() && outcome.forks.is_empty() && outcome.packs.is_empty() {
+        lines.push("Denju is healthy.".to_owned());
+    }
     for resource in &outcome.resources {
         lines.push(format!("{}: {}", resource.locator, resource.state.as_str()));
         if let Some(message) = &resource.message {
@@ -318,6 +318,10 @@ pub(crate) fn status_text(outcome: &StatusOutcome) -> String {
         for command in &pack.next_commands {
             lines.push(format!("  Next: {command}"));
         }
+    }
+    if let Some(time) = outcome.upstream_checked_at_unix_ms {
+        let age = crate::context::now_unix_ms().saturating_sub(time).max(0) / 1000;
+        lines.push(format!("Upstream state checked {age}s ago."));
     }
     lines.join("\n")
 }

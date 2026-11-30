@@ -83,7 +83,7 @@ pub fn stage_skill_generation(
                 // Inactive generations are caches. A prior writable view may have dirtied this
                 // revision before a newer revision became active; rebuild it from authoritative
                 // bytes instead of letting atomic pack staging fail on stale local cache data.
-                fs::remove_dir_all(&generation_dir)?;
+                archive_dirty_generation(paths, desired, &generation_dir)?;
                 sync_parent(&resource_root)?;
             }
             Err(error) => return Err(error),
@@ -262,7 +262,7 @@ async fn materialize_with_lease(
                 // inactive dirty cache from authoritative bytes instead of treating it as
                 // trusted content. Never do this while the generation is still the active
                 // canonical working tree; that could destroy an edit before fork capture.
-                fs::remove_dir_all(&generation_dir)?;
+                archive_dirty_generation(paths, desired, &generation_dir)?;
                 sync_parent(&resource_root)?;
                 false
             }
@@ -540,6 +540,23 @@ fn store_cas_blob(paths: &LocalPaths, bytes: &[u8]) -> Result<PathBuf, Materiali
     fs::rename(&temporary, &destination)?;
     sync_parent(&directory)?;
     Ok(destination)
+}
+
+// Inactive working trees can contain files deliberately excluded from sync.
+fn archive_dirty_generation(
+    paths: &LocalPaths,
+    desired: &DesiredSkillMaterialization,
+    generation: &Path,
+) -> Result<(), MaterializationError> {
+    let backups = paths
+        .root
+        .join("local-backups")
+        .join(desired.resource_id.to_string());
+    fs::create_dir_all(&backups)?;
+    let destination = backups.join(format!("{}-{}", desired.revision_id, Uuid::now_v7()));
+    fs::rename(generation, destination)?;
+    sync_parent(&backups)?;
+    Ok(())
 }
 
 fn verify_generation(

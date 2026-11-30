@@ -473,7 +473,7 @@ impl LocalDatabase {
     ) -> Result<(), LocalDbError> {
         self.call(move |connection| {
             let queued: i64 = connection.query_row(
-                "SELECT count(*) FROM local_revisions WHERE resource_id=?1 AND state='queued'",
+                "SELECT count(*) FROM local_revisions WHERE resource_id=?1 AND state='queued' AND local_draft=0",
                 params![resource_id],
                 |row| row.get(0),
             )?;
@@ -648,6 +648,32 @@ impl LocalDatabase {
         revision: LocalRevisionRecord,
         now_unix_ms: i64,
     ) -> Result<(), LocalDbError> {
+        self.enqueue_revision(revision, now_unix_ms, None).await
+    }
+
+    pub async fn enqueue_draft_checkpoint(
+        &self,
+        revision: LocalRevisionRecord,
+        now_unix_ms: i64,
+        author: denju_core::AuthorPrincipalId,
+    ) -> Result<(), LocalDbError> {
+        self.enqueue_revision(revision, now_unix_ms, Some(author))
+            .await
+    }
+
+    pub async fn mark_upload_started(&self, operation_id: String) -> Result<bool, LocalDbError> {
+        self.call(move |db| Ok(db.execute(
+            "UPDATE local_revisions SET send_started=1 WHERE operation_id=?1 AND state='queued' AND local_draft=0",
+            [operation_id],
+        )? == 1)).await
+    }
+
+    async fn enqueue_revision(
+        &self,
+        mut revision: LocalRevisionRecord,
+        now_unix_ms: i64,
+        author: Option<denju_core::AuthorPrincipalId>,
+    ) -> Result<(), LocalDbError> {
         let mut parent_revision_ids = revision.parent_revision_ids.clone();
         parent_revision_ids.sort();
         if parent_revision_ids.is_empty()
@@ -667,11 +693,14 @@ impl LocalDatabase {
             .find(|parent| **parent != revision.expected_head_revision_id)
             .cloned();
         self.call(move |connection| {
-            let tx = connection.transaction()?;
+            let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(author) = author && merge_parent_revision_id.is_none() {
+                crate::draft_checkpoint::coalesce(&tx, author, &mut revision)?;
+            }
             tx.execute(
                 "INSERT INTO local_revisions \
-                 (operation_id,resource_id,revision_id,parent_revision_id,merge_parent_revision_id,expected_generation,root_tree_id,manifest_json,state,created_at_unix_ms,updated_at_unix_ms) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'queued',?9,?9)",
+                 (operation_id,resource_id,revision_id,parent_revision_id,merge_parent_revision_id,expected_generation,root_tree_id,manifest_json,state,created_at_unix_ms,updated_at_unix_ms,send_started) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'queued',?9,?9,0)",
                 params![
                     revision.operation_id,
                     revision.resource_id,
@@ -707,7 +736,7 @@ impl LocalDatabase {
         self.call(|connection| {
             let mut statement = connection.prepare(
                 "SELECT operation_id,resource_id,revision_id,parent_revision_id,merge_parent_revision_id,expected_generation,root_tree_id,manifest_json,state \
-                 FROM local_revisions WHERE state='queued' ORDER BY resource_id,expected_generation,created_at_unix_ms",
+                 FROM local_revisions WHERE state='queued' AND local_draft=0 ORDER BY resource_id,expected_generation,created_at_unix_ms",
             )?;
             let rows = statement.query_map([], |row| {
                 let expected_head_revision_id = row.get::<_, String>(3)?;
@@ -732,6 +761,10 @@ impl LocalDatabase {
             rows.collect::<Result<Vec<_>, _>>().map_err(LocalDbError::from)
         })
         .await
+    }
+
+    pub async fn has_queued_upload(&self) -> Result<bool, LocalDbError> {
+        self.call(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM local_revisions WHERE state='queued' AND local_draft=0)", [], |row| row.get(0))?)).await
     }
 
     pub async fn advance_owned_metadata_generation(
@@ -794,7 +827,7 @@ impl LocalDatabase {
                 params![generation, now_unix_ms, resource_id],
             )?;
             let queued: i64 = tx.query_row(
-                "SELECT count(*) FROM local_revisions WHERE resource_id=?1 AND state='queued'",
+                "SELECT count(*) FROM local_revisions WHERE resource_id=?1 AND state='queued' AND local_draft=0",
                 params![resource_id],
                 |row| row.get(0),
             )?;
@@ -822,7 +855,7 @@ impl LocalDatabase {
         self.call(move |connection| {
             let changed = connection.execute(
                 "UPDATE local_revisions SET state='synced',updated_at_unix_ms=?1 \
-                 WHERE operation_id=?2 AND state='queued'",
+                 WHERE operation_id=?2 AND state='queued' AND local_draft=0",
                 params![now_unix_ms, operation_id],
             )?;
             if changed != 1 {

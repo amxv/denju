@@ -43,3 +43,7 @@ docs-dev:
 # Validate the published npm shim only.
 npm-check:
     bun run npm:check
+
+# Build, exercise and publish a registry image from a committed revision on Boat.
+registry-image commit="":
+    cargo xtask registry-image {{quote(commit)}}

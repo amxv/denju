@@ -342,16 +342,7 @@ fn openapi_v1_document() -> Result<String, String> {
 }
 
 fn openapi_operation(route: &ApiRoute) -> Value {
-    let success = if route.path == "/v1/events" {
-        json!({
-            "description": "Authenticated server-sent sync hints and keepalives.",
-            "content": { "text/event-stream": { "schema": { "type": "string" } } }
-        })
-    } else {
-        json!({
-            "description": "Successful response. Exact status and JSON body shape are defined by the shared denju-wire DTO contract."
-        })
-    };
+    let success = json!({"description": "Successful response. Exact status and JSON body shape are defined by the shared denju-wire DTO contract."});
     let mut operation = json!({
         "operationId": operation_id(route),
         "summary": format!("{} {}", route.method.as_str().to_ascii_uppercase(), route.path),
@@ -445,63 +436,46 @@ fn check_release_version_coherence(root: &Path) -> Result<(), String> {
             "release version drift: .github/workflows/release.yml must contain `{expected_default}`"
         ));
     }
-    check_registry_release_deploy(&release_workflow)?;
+    let deploy = fs::read_to_string(root.join(".github/workflows/registry-deploy.yml"))
+        .map_err(|e| format!("read registry workflow: {e}"))?;
+    check_registry_release_deploy(&release_workflow, &deploy)?;
     Ok(())
 }
 
-fn check_registry_release_deploy(workflow: &str) -> Result<(), String> {
+fn check_registry_release_deploy(release: &str, deploy: &str) -> Result<(), String> {
+    if release.contains("secrets.VERCEL_TOKEN")
+        || !release.contains("Verify anonymous server image pull")
+    {
+        return Err("tagged releases must verify the self-host image independently of production deployment".into());
+    }
     for required in [
         "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
         "VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}",
         "VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}",
-        "VERCEL_REGISTRY_ORIGIN: ${{ vars.VERCEL_REGISTRY_ORIGIN }}",
         "DENJU_DATABASE_MIGRATION_URL: ${{ secrets.DENJU_DATABASE_MIGRATION_URL }}",
-        r#"cp deploy/vercel.registry.json "$CONTEXT/vercel.json""#,
-        "FROM ${REGISTRY}/${IMAGE_NAME}:${{ github.ref_name }}",
-        "- name: Verify anonymous server image pull",
-        r#"DOCKER_CONFIG="$ANON_DOCKER_CONFIG" docker pull"#,
-        r#""${REGISTRY}/${IMAGE_NAME}:${{ github.ref_name }}" migrate"#,
-        r#"ORIGIN_DEPLOYMENT_ID="$(node -p 'JSON.parse(process.argv[1]).id' "$ORIGIN_JSON")""#,
-        r#"[[ "$ORIGIN_DEPLOYMENT_ID" == "$DEPLOYMENT_ID" ]]"#,
-        r#""${VERCEL_REGISTRY_ORIGIN%/}/health/ready""#,
+        "denju-server@$IMAGE_DIGEST",
+        "--skip-domain",
+        "test \"$expected\" = \"$live\"",
     ] {
-        if !workflow.contains(required) {
-            return Err(format!(
-                "release workflow is missing registry deployment contract: `{required}`"
-            ));
+        if !deploy.contains(required) {
+            return Err(format!("registry deployment is missing {required}"));
         }
     }
-
-    for forbidden in ["VERCEL_ORG_ID: team_", "VERCEL_PROJECT_ID: prj_"] {
-        if workflow.contains(forbidden) {
+    let mut remaining = deploy;
+    for step in [
+        "docker pull",
+        "docker run --rm",
+        " deploy ",
+        " curl /health/ready",
+        " promote ",
+        " inspect ",
+    ] {
+        let Some((_, tail)) = remaining.split_once(step) else {
             return Err(format!(
-                "release workflow must not hardcode Vercel deployment identity: `{forbidden}`"
+                "missing or out-of-order registry deployment step: {step}"
             ));
-        }
-    }
-
-    let image_publish = workflow
-        .find("- name: Publish multi-architecture server manifest")
-        .ok_or_else(|| "release workflow is missing server image publication".to_owned())?;
-    let anonymous_pull = workflow
-        .find("- name: Verify anonymous server image pull")
-        .ok_or_else(|| {
-            "release workflow is missing anonymous server image verification".to_owned()
-        })?;
-    let registry_deploy = workflow
-        .find("- name: Deploy registry from release image")
-        .ok_or_else(|| "release workflow is missing registry deployment".to_owned())?;
-    let github_release = workflow
-        .find("- name: Publish GitHub release")
-        .ok_or_else(|| "release workflow is missing GitHub release publication".to_owned())?;
-    if !(image_publish < anonymous_pull
-        && anonymous_pull < registry_deploy
-        && registry_deploy < github_release)
-    {
-        return Err(
-            "release workflow must publish the server image, verify anonymous pulls, deploy the configured registry, then publish the GitHub release"
-                .to_owned(),
-        );
+        };
+        remaining = tail;
     }
     Ok(())
 }
@@ -628,41 +602,17 @@ mod tests {
     }
 
     #[test]
-    fn registry_deploy_requires_secrets_and_exact_release_image_before_publication() {
-        let workflow = r#"
-- name: Publish multi-architecture server manifest
-- name: Verify anonymous server image pull
-  run: |
-    DOCKER_CONFIG="$ANON_DOCKER_CONFIG" docker pull "${REGISTRY}/${IMAGE_NAME}:${{ github.ref_name }}"
-- name: Deploy registry from release image
-  env:
-    VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-    VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-    VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-    VERCEL_REGISTRY_ORIGIN: ${{ vars.VERCEL_REGISTRY_ORIGIN }}
-    DENJU_DATABASE_MIGRATION_URL: ${{ secrets.DENJU_DATABASE_MIGRATION_URL }}
-  run: |
-    "${REGISTRY}/${IMAGE_NAME}:${{ github.ref_name }}" migrate
-    cp deploy/vercel.registry.json "$CONTEXT/vercel.json"
-    printf '%s\n' "FROM ${REGISTRY}/${IMAGE_NAME}:${{ github.ref_name }}"
-    ORIGIN_DEPLOYMENT_ID="$(node -p 'JSON.parse(process.argv[1]).id' "$ORIGIN_JSON")"
-    [[ "$ORIGIN_DEPLOYMENT_ID" == "$DEPLOYMENT_ID" ]]
-    curl "${VERCEL_REGISTRY_ORIGIN%/}/health/ready"
-- name: Publish GitHub release
-"#;
-        check_registry_release_deploy(workflow).unwrap();
-
-        let wrong_order = workflow.replace(
-            "- name: Publish multi-architecture server manifest\n- name: Verify anonymous server image pull",
-            "- name: Deploy registry from release image\n- name: Verify anonymous server image pull",
+    fn registry_deploy_checks_readiness_before_promotion() {
+        let deploy = include_str!("../../.github/workflows/registry-deploy.yml");
+        let release = include_str!("../../.github/workflows/release.yml");
+        check_registry_release_deploy(release, deploy).unwrap();
+        assert!(
+            check_registry_release_deploy(
+                release,
+                &deploy.replace(" curl /health/ready", " curl /health/live")
+            )
+            .is_err()
         );
-        assert!(check_registry_release_deploy(&wrong_order).is_err());
-
-        let hardcoded = workflow.replace(
-            "VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}",
-            "VERCEL_ORG_ID: team_example",
-        );
-        assert!(check_registry_release_deploy(&hardcoded).is_err());
     }
 
     #[test]

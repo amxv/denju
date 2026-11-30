@@ -1,6 +1,6 @@
 ---
 title: Synchronization and desired state
-description: How Denju resolves subscriptions, packs, team policy, wake hints, compare-and-swap updates, offline reconciliation, and concurrent edits.
+description: How Denju resolves subscriptions, packs, team policy, generation checks, compare-and-swap updates, offline reconciliation, and concurrent edits.
 order: 32
 category: Architecture
 summary: "Denju synchronizes the current desired refs, not filesystem events or missed event history."
@@ -47,15 +47,11 @@ registry replies:
 
 If the client was offline while 500 unrelated registry events occurred, that does not create 500 replay steps. It asks what changed in the roots it actually watches.
 
-## SSE is only a wake hint
+## Background update checks
 
-When online, the registry can send a compact Server-Sent Events hint saying a resource generation changed.
+An online daemon checks for remote changes about every fifteen minutes, with jitter to spread requests across installations. Anonymous devices check a public generation that the CDN can cache for one minute. Signed-in devices check an account-specific generation covering subscriptions, workspaces, team policy, and packs. An unchanged generation lets the daemon skip the catalog and download work. It also runs an authoritative refresh at startup and at least once a day while online.
 
-The hint contains no authoritative content and can be coalesced or lost. Its purpose is simply to make the client reconcile sooner.
-
-If a connection drops, a server instance is replaced, or the dirty-set overflows, the client reconnects and reads current refs again.
-
-That is why Denju can run correctly on hosts that recycle processes or scale to zero.
+The local watcher still captures edits promptly. A queued edit can trigger sync before the next scheduled check. Failed background requests back off, and `denju sync` requests a refresh immediately.
 
 ## Publishing follows compare-and-swap
 

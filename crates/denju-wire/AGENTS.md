@@ -4,7 +4,7 @@ Root `AGENTS.md` applies. This crate owns versioned external data shapes, not do
 
 ## Keep here
 
-- `/v1` JSON request/response DTOs, stable machine error values, SSE hint shapes
+- `/v1` JSON request/response DTOs, stable machine error values, sync generation responses
 - versioned CLI `--json` envelopes and generated-contract source models
 
 ## Invariants

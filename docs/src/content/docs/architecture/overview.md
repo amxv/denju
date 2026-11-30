@@ -3,7 +3,7 @@ title: Architecture overview
 description: A high-level map of the Denju client, local state, registry, PostgreSQL, object storage, and synchronization boundaries.
 order: 30
 category: Architecture
-summary: "Denju separates durable content, mutable desired state, and disposable wake hints so each layer can stay simple and recoverable."
+summary: "Denju separates durable content, mutable desired state, and periodic generation checks so each layer can stay simple and recoverable."
 ---
 
 You do not need Denju's internals to use it. This section exists for readers who want to understand why the product can synchronize quickly without turning Agent Skills into Git repositories or copying whole directories on every update.
@@ -18,7 +18,7 @@ You do not need Denju's internals to use it. This section exists for readers who
                  │  PostgreSQL     S3  │
                  │  refs/access   bytes│
                  └─────────┬───────────┘
-                           │ HTTPS + SSE hints
+                           │ HTTPS generation checks
                            │ signed object transfers
                            ▼
                  ┌─────────────────────┐
@@ -50,7 +50,7 @@ Changing a ref does not require rewriting the underlying unchanged content.
 
 ## 2. Clients reconcile current state instead of replaying history
 
-Live notifications are useful for latency, but they are not correctness authority. If a client disconnects for an hour—or a month—it does not need to replay every event that happened in between.
+A client that reconnects after an hour or a month compares current generations and heads.
 
 It sends the current roots it knows. The registry returns what differs now. That keeps reconnection cost tied to the current watched state rather than the number of missed events.
 
@@ -63,7 +63,7 @@ If a process crashes, a notification is missed, or a harness link breaks, Denju 
 ## Where to go deeper
 
 - [Merkle content and revisions](/docs/architecture/content-model) — blobs, trees, revisions, snapshots, and deduplication.
-- [Synchronization and desired state](/docs/architecture/synchronization) — subscriptions, packs, reconcile, SSE, CAS, and conflicts.
+- [Synchronization and desired state](/docs/architecture/synchronization) — subscriptions, packs, reconcile, polling, CAS, and conflicts.
 - [Local storage and projections](/docs/architecture/local-projections) — SQLite, generations, Codex/Claude links, watchers, and atomic switching.
 - [Registry architecture](/docs/architecture/registry) — PostgreSQL/S3 authority, outbox, authorization, and stateless hosting.
 - [Performance and resilience](/docs/architecture/performance) — what makes the hot paths small and how the repository measures them.

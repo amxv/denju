@@ -208,16 +208,6 @@ pub(crate) async fn sync_once() -> Result<SyncOutcome, RuntimeError> {
     }
 }
 
-pub(crate) async fn wait_for_remote_hint() -> Result<(), RuntimeError> {
-    let context = installed_context(true).await?;
-    context
-        .client
-        .wait_for_sync_hint()
-        .await
-        .map_err(client_error)?;
-    Ok(())
-}
-
 pub(crate) async fn clear_local_managed_state() -> Result<usize, RuntimeError> {
     let paths = LocalPaths::discover().map_err(local_error)?;
     let db = LocalDatabase::open(&paths.state_db)
@@ -267,6 +257,45 @@ pub(crate) async fn clear_local_managed_state() -> Result<usize, RuntimeError> {
 async fn sync_with_context(
     context: InstalledContext,
 ) -> Result<(SyncOutcome, Vec<RuntimeError>), RuntimeError> {
+    let personal = context
+        .db
+        .identity()
+        .await
+        .map_err(local_error)?
+        .is_some_and(|id| id.session_backend.is_some());
+    let mut generation = context
+        .client
+        .sync_generation(personal)
+        .await
+        .map_err(client_error)?;
+    let mut materialized = 0;
+    let mut removed = 0;
+    for _ in 0..2 {
+        let (mut outcome, blockers) = apply_remote_state(&context).await?;
+        materialized += outcome.materialized;
+        removed += outcome.removed;
+        let current = context
+            .client
+            .sync_generation(personal)
+            .await
+            .map_err(client_error)?;
+        if current == generation {
+            outcome.materialized = materialized;
+            outcome.removed = removed;
+            return Ok((outcome, blockers));
+        }
+        generation = current;
+    }
+    Err(RuntimeError::new(
+        CliErrorCode::RegistryUnavailable,
+        "registry state changed during both sync attempts",
+    )
+    .recovery("denju sync"))
+}
+
+async fn apply_remote_state(
+    context: &InstalledContext,
+) -> Result<(SyncOutcome, Vec<RuntimeError>), RuntimeError> {
     let mut blockers = Vec::new();
     recover_materializations(&context.paths, &context.db)
         .await
@@ -274,11 +303,12 @@ async fn sync_with_context(
     recover_local_lifecycle(&context.paths, &context.db, &context.roots)
         .await
         .map_err(local_error)?;
-    crate::pack_sync::recover_incomplete_apply(&context).await?;
+    crate::pack_sync::recover_incomplete_apply(context).await?;
     // Fetch policy-bearing pack requirements before touching ordinary desired sources. This
     // lets a just-removed assignment reactivate a weaker source in this same sync, and prevents
     // a just-added assignment from being briefly overwritten by direct/workspace materialization.
-    let mut pack_state = crate::pack_sync::refresh_catalog(&context).await?;
+    let candidates = crate::pack_sync::refresh_catalog(context).await?;
+    let mut pack_state = crate::pack_sync::resolve_catalog(context, &candidates).await?;
     let policy_conflicted_ids = pack_state
         .conflicts
         .iter()
@@ -360,7 +390,7 @@ async fn sync_with_context(
             .as_deref()
             .is_some_and(|revision| {
                 canonical_targets_revision(
-                    &context,
+                    context,
                     &record.resource_id,
                     &record.owner,
                     &record.skill_name,
@@ -472,7 +502,7 @@ async fn sync_with_context(
         // A relationship can be created remotely by the command that invoked this sync. Refresh
         // source resolution after persisting that new weaker intent so an already-enforced team
         // requirement suppresses it before any bytes or projection pointer can move.
-        pack_state = crate::pack_sync::refresh_catalog(&context).await?;
+        pack_state = crate::pack_sync::resolve_catalog(context, &candidates).await?;
         let currently_conflicted = pack_state
             .conflicts
             .iter()
@@ -518,7 +548,7 @@ async fn sync_with_context(
                 && record.skill_name == remote.name
                 && record.materialized_revision_id.as_deref() == Some(remote.revision_id.as_str())
                 && canonical_targets_revision(
-                    &context,
+                    context,
                     &remote.resource_id,
                     &remote.owner,
                     &remote.name,
@@ -562,19 +592,44 @@ async fn sync_with_context(
     }
 
     let mut owned_desired = 0;
-    if context
-        .db
-        .identity()
-        .await
-        .map_err(local_error)?
-        .is_some_and(|identity| identity.session_backend.is_some())
+    if let Some(identity) = context.db.identity().await.map_err(local_error)?
+        && identity.session_backend.is_some()
     {
+        let installation = context
+            .db
+            .installation()
+            .await
+            .map_err(local_error)?
+            .ok_or_else(|| local_error("installation disappeared during sync"))?;
+        let observed_at = now_unix_ms();
         let owned = context
             .client
             .private_skills()
             .await
             .map_err(client_error)?;
+        context
+            .db
+            .save_fork_status(
+                owned.user_id.clone(),
+                installation.installation_id,
+                crate::workspace::upstream_changes(&owned)?,
+                observed_at,
+            )
+            .await
+            .map_err(local_error)?;
         owned_desired = owned.skills.len();
+        context
+            .db
+            .require_package_review(
+                owned
+                    .skills
+                    .iter()
+                    .filter(|s| s.manifest.entries.len() > 1)
+                    .map(|s| s.resource_id.clone())
+                    .collect(),
+            )
+            .await
+            .map_err(local_error)?;
         let remote_ids = owned
             .skills
             .iter()
@@ -627,7 +682,7 @@ async fn sync_with_context(
                 .as_deref()
                 .is_some_and(|revision| {
                     canonical_targets_revision(
-                        &context,
+                        context,
                         &record.resource_id,
                         &record.owner,
                         &record.skill_name,
@@ -696,8 +751,8 @@ async fn sync_with_context(
             // Newly granted team workspaces are another weaker source that may first appear in
             // the same sync as an enforced assignment. Persist only the relationship metadata,
             // re-resolve authority, then materialize only if the workspace remains active.
-            crate::owned_sync::preseed_owned_desired_if_missing(&context, remote).await?;
-            pack_state = crate::pack_sync::refresh_catalog(&context).await?;
+            crate::owned_sync::preseed_owned_desired_if_missing(context, remote).await?;
+            pack_state = crate::pack_sync::resolve_catalog(context, &candidates).await?;
             let currently_conflicted = pack_state
                 .conflicts
                 .iter()
@@ -712,7 +767,7 @@ async fn sync_with_context(
             if currently_conflicted || currently_policy_suppressed {
                 continue;
             }
-            match crate::owned_sync::sync_owned_skill(&context, remote).await {
+            match crate::owned_sync::sync_owned_skill(context, remote).await {
                 Ok(count) => materialized += count,
                 Err(error) => {
                     let persisted_conflict = error.code == CliErrorCode::LocalState
@@ -732,7 +787,7 @@ async fn sync_with_context(
         }
     }
 
-    let pack_apply = crate::pack_sync::apply_pack_only_state(&context, &pack_state).await?;
+    let pack_apply = crate::pack_sync::apply_pack_only_state(context, &pack_state).await?;
     materialized = materialized.saturating_add(pack_apply.materialized);
     removed = removed.saturating_add(pack_apply.removed);
     let pack_desired = context

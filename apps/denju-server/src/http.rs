@@ -37,7 +37,6 @@ use serde::Deserialize;
 mod admin_routes;
 mod auth;
 mod discovery_routes;
-pub(crate) mod realtime_routes;
 mod recovery_routes;
 mod team_routes;
 
@@ -51,6 +50,8 @@ pub(super) fn router(registry: Arc<Registry>) -> Router {
         .route("/health/ready", get(health_ready))
         .route("/health/metrics", get(crate::observability::health_metrics))
         .route("/v1/capabilities", get(capabilities))
+        .route("/v1/sync/public-generation", get(public_generation))
+        .route("/v1/sync/account-generation", get(account_generation))
         .route("/v1/installations", post(create_installation))
         .route("/v1/identity/claim", post(claim_identity))
         .route("/v1/identity/login", post(login))
@@ -131,7 +132,6 @@ pub(super) fn router(registry: Arc<Registry>) -> Router {
             post(recovery_routes::drain_packs),
         )
         .route("/v1/sync/reconcile", post(sync_reconcile))
-        .route("/v1/events", get(realtime_routes::events))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             metrics.clone(),
@@ -835,6 +835,30 @@ async fn health_ready(State(registry): State<Arc<Registry>>) -> Response {
 
 async fn capabilities(State(registry): State<Arc<Registry>>) -> Json<RegistryCapabilities> {
     Json(registry.capabilities())
+}
+
+async fn public_generation(
+    State(registry): State<Arc<Registry>>,
+) -> Result<impl IntoResponse, ApiResponseError> {
+    let generation = registry
+        .public_sync_generation()
+        .await
+        .map_err(ApiResponseError)?;
+    Ok((
+        [("Cache-Control", "public, max-age=0, s-maxage=60")],
+        Json(generation),
+    ))
+}
+
+async fn account_generation(
+    State(registry): State<Arc<Registry>>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiResponseError> {
+    let generation = registry
+        .personal_sync_generation(bearer_token(&headers)?)
+        .await
+        .map_err(ApiResponseError)?;
+    Ok(([("Cache-Control", "private, no-store")], Json(generation)))
 }
 
 async fn create_installation(

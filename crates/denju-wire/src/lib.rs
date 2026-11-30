@@ -92,9 +92,9 @@ pub use public::{
     SubscriptionMutationResponse, SubscriptionTarget,
 };
 pub use release::{
-    DirtyResource, PublishSkillRequest, PublishSkillResponse, RestoreSkillRequest,
-    RestoreSkillResponse, SkillHistoryResponse, SkillRelease, SkillRevisionDetail,
-    SkillRevisionSummary, SyncHint, SyncKnownResource, SyncReconcileRequest, SyncReconcileResponse,
+    PublishSkillRequest, PublishSkillResponse, RestoreSkillRequest, RestoreSkillResponse,
+    SkillHistoryResponse, SkillRelease, SkillRevisionDetail, SkillRevisionSummary,
+    SyncKnownResource, SyncReconcileRequest, SyncReconcileResponse,
 };
 pub use sharing::{ShareMutationKind, ShareSkillRequest, ShareSkillResponse};
 pub use teams::{

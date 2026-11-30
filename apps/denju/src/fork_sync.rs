@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use denju_core::{
-    OwnedSkillEntry, ResourceLocator, SkillMergeResult, build_deterministic_skill_snapshot,
+    OwnedSkillEntry, ResourceLocator, SkillMergeResult, build_package_snapshot,
     merge_skill_entries, merge_skill_entries_with_resolutions, validate_skill_snapshot,
 };
 use denju_local::ForkSyncConflictRecord;
@@ -170,7 +170,7 @@ pub(crate) async fn sync(locator: &str) -> Result<ForkSyncOutcome, RuntimeError>
             return Err(unresolved_fork_sync_error(&remote.locator, &paths));
         }
     };
-    let snapshot = build_deterministic_skill_snapshot(&remote.name, &merged)
+    let snapshot = build_package_snapshot(&remote.name, &merged)
         .map_err(|error| RuntimeError::new(CliErrorCode::ContentVerification, error.to_string()))?;
     let operation = new_operation()?;
     let manifest = PublicSkillManifest::from_core(snapshot.manifest());

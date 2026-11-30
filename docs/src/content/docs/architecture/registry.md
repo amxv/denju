@@ -39,25 +39,14 @@ The storage boundary is provider-neutral. Cloudflare R2 is the official service 
 
 A `denju-server` process may hold useful in-memory acceleration such as:
 
-- active SSE connections;
-- a reverse index of which connected clients watch which resources;
-- small authentication caches;
-- a PostgreSQL `LISTEN` connection;
-- bounded opportunistic outbox drain work.
+- a PostgreSQL connection pool for transactional requests;
+- short-lived database and object-storage connections for bounded recovery work.
 
-None of those is correctness authority.
+Clients compare generation values between requests. Each instance reads those values from PostgreSQL, so clients can contact any instance after a recycle.
 
-If the process disappears, another process rebuilds what it needs from PostgreSQL and object storage. Connected clients reconnect and reconcile current roots.
+## Recovery
 
-That lets the same server work on a conventional always-on container host or on a platform that recycles instances and scales to zero.
-
-## Transactional outbox
-
-A mutation that changes authoritative state also writes a durable event/outbox row in the same PostgreSQL transaction.
-
-Derived work—wake hints, follow-latest pack advancement, future indexes—can then be retried without pretending an in-memory task is durable.
-
-If a process commits a publish and dies one millisecond later, the release exists because PostgreSQL committed it. A later process can drain the remaining derived work.
+Publishing records a durable release event. Bounded workers advance follow-latest packs in event order and can resume after an interruption. Scheduled recovery also reclaims eligible blobs, temporary uploads, and newly encoded snapshots.
 
 ## Authorization before object access
 

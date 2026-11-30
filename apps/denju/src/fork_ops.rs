@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, str::FromStr};
 use denju_client::ClientError;
 use denju_core::{
     AuthorPrincipalId, BlobId, OperationId, ResourceId, ResourceLocator, Revision, RevisionId,
-    build_deterministic_skill_snapshot, rewrite_skill_document_name, skill_document_declared_name,
+    build_package_snapshot, rewrite_skill_document_name, skill_document_declared_name,
     validate_skill_snapshot,
 };
 use denju_local::{
@@ -595,7 +595,7 @@ pub(crate) fn local_revision_snapshot(
             RuntimeError::new(CliErrorCode::LocalState, "local fork is missing SKILL.md")
         })?;
     let name = skill_document_declared_name(skill_md).map_err(local_error)?;
-    let snapshot = build_deterministic_skill_snapshot(&name, &entries).map_err(local_error)?;
+    let snapshot = build_package_snapshot(&name, &entries).map_err(local_error)?;
     if snapshot.manifest() != &core {
         return Err(RuntimeError::new(
             CliErrorCode::LocalState,
@@ -647,8 +647,7 @@ fn build_promotion_rename(
         })?;
     *skill_md =
         rewrite_skill_document_name(old_name, skill_md, &fork.desired_name).map_err(local_error)?;
-    let snapshot =
-        build_deterministic_skill_snapshot(&fork.desired_name, &renamed).map_err(local_error)?;
+    let snapshot = build_package_snapshot(&fork.desired_name, &renamed).map_err(local_error)?;
     let manifest = PublicSkillManifest::from_core(snapshot.manifest());
     let resource = ResourceId::from_str(&fork.resource_id).map_err(local_error)?;
     let operation = OperationId::from_uuid(resource.as_uuid()).map_err(local_error)?;

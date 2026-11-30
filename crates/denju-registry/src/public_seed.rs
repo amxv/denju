@@ -35,6 +35,7 @@ impl Registry {
         // The directory name is not authority at this trusted seed edge, so discover the
         // declared name first and then run the canonical denju-core parser against it.
         let yaml_name = skill_frontmatter_name(skill_md)?;
+        denju_core::validate_package(&yaml_name, entries).map_err(RegistryError::Seed)?;
         let document = parse_skill_document(&yaml_name, skill_md)
             .map_err(|error| RegistryError::Seed(error.to_string()))?;
         let description = document.frontmatter().description().to_owned();
@@ -56,7 +57,6 @@ impl Registry {
         .map_err(|error| RegistryError::Seed(error.to_string()))?;
         let revision_id = revision.id();
         let snapshot_sha256: [u8; 32] = Sha256::digest(snapshot.bytes()).into();
-        let snapshot_key = format!("snapshots/sha256/{}.tar.zst", hex::encode(snapshot_sha256));
 
         for entry in entries {
             if let OwnedSkillEntry::File { bytes, .. } = entry {
@@ -69,7 +69,7 @@ impl Registry {
                     .await?;
             }
         }
-        self.objects.put(&snapshot_key, snapshot.bytes()).await?;
+        let snapshot_key = self.store_snapshot(snapshot.bytes()).await?;
 
         let manifest = PublicSkillManifest::from_core(snapshot.manifest());
         let expected_blobs = manifest_blobs(snapshot.manifest())

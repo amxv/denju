@@ -12,7 +12,7 @@ use crate::{
         ensure_generation, ensure_owner, generation_u64, lock_active_owned_skill, next_generation,
         record_lifecycle_operation, validate_resource_lifecycle_request,
     },
-    release::enqueue_resource_wake,
+    release::record_resource_change,
 };
 
 impl Registry {
@@ -287,7 +287,7 @@ impl Registry {
             &outcome,
         )
         .await?;
-        enqueue_resource_wake(&mut tx, resource_id.as_uuid(), generation).await?;
+        record_resource_change(&mut tx, resource_id.as_uuid(), generation).await?;
         tx.commit().await.map_err(internal_api_error)?;
         for key in stale_staging_keys {
             let _ = self.objects.delete(&key).await;
@@ -297,7 +297,6 @@ impl Registry {
         // owned by the pruned revision. A separate derived-cache eviction pass may delete an
         // archive only after proving no remaining workspace/release/snapshot row references it.
         let _ = self.drain_blob_gc(64).await;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 

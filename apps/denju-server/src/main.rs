@@ -8,7 +8,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use denju_core::{OwnedSkillEntry, build_deterministic_skill_snapshot};
+use denju_core::{OwnedSkillEntry, build_package_snapshot};
 use denju_registry::{Registry, RegistrySettings};
 use denju_wire::RegistryLimits;
 use url::{Host, Url};
@@ -141,8 +141,8 @@ async fn seed_public(config: &ServerConfig, owner: &str, path: &Path) -> Result<
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| "seed path must end in a UTF-8 skill directory name".to_owned())?;
-    let snapshot = build_deterministic_skill_snapshot(directory_name, &entries)
-        .map_err(|error| error.to_string())?;
+    let snapshot =
+        build_package_snapshot(directory_name, &entries).map_err(|error| error.to_string())?;
     let seeded = registry
         .seed_public_skill(owner, &snapshot, &entries)
         .await
@@ -188,7 +188,6 @@ pub(crate) struct ServerConfig {
     public_origin: Url,
     database_url: String,
     database_worker_url: String,
-    database_listen_url: Option<String>,
     s3_bucket: String,
     s3_endpoint: Url,
     s3_presign_endpoint: Url,
@@ -208,9 +207,6 @@ impl ServerConfig {
         let public_origin = public_origin()?;
         let database_url = required_env("DENJU_DATABASE_URL")?;
         let database_worker_url = required_env("DENJU_DATABASE_WORKER_URL")?;
-        let database_listen_url = std::env::var("DENJU_DATABASE_DIRECT_URL")
-            .ok()
-            .filter(|value| !value.is_empty());
         let s3_bucket = required_env("DENJU_S3_BUCKET")?;
         let s3_allow_http = env_or("DENJU_S3_ALLOW_HTTP", "false")
             .parse::<bool>()
@@ -236,7 +232,6 @@ impl ServerConfig {
             public_origin,
             database_url,
             database_worker_url,
-            database_listen_url,
             s3_bucket,
             s3_endpoint,
             s3_presign_endpoint,
@@ -261,7 +256,6 @@ impl ServerConfig {
         RegistrySettings {
             database_url: self.database_url.clone(),
             database_worker_url: self.database_worker_url.clone(),
-            database_listen_url: self.database_listen_url.clone(),
             public_origin: self.public_origin.clone(),
             object_store_endpoint: self.s3_endpoint.clone(),
             object_store_presign_endpoint: self.s3_presign_endpoint.clone(),

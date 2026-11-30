@@ -33,6 +33,7 @@ struct PrivateSkillRow {
     upstream_name: Option<String>,
     created_from_revision_id: Option<Vec<u8>>,
     sync_base_revision_id: Option<Vec<u8>>,
+    upstream_head: Option<Vec<u8>>,
 }
 
 impl Registry {
@@ -94,13 +95,19 @@ impl Registry {
                     r.generation AS resource_generation,w.generation AS workspace_generation, \
                     w.revision_id,w.manifest_json,w.snapshot_key,w.snapshot_sha256,w.snapshot_size, \
                     f.upstream_resource_id,COALESCE(upstream_owner.slug,upstream.deleted_owner_slug) AS upstream_owner,upstream.slug AS upstream_name, \
-                    f.created_from_revision_id,f.sync_base_revision_id \
+                    f.created_from_revision_id,f.sync_base_revision_id, \
+                    COALESCE(own_upstream.revision_id, shared_upstream.revision_id, upstream_release.revision_id) AS upstream_head \
              FROM resources r \
              JOIN namespaces n ON n.id=r.owner_namespace_id \
              JOIN skill_private_workspaces w ON w.resource_id=r.id AND w.workspace_user_id=$1 \
              LEFT JOIN skill_forks f ON f.resource_id=r.id \
              LEFT JOIN resources upstream ON upstream.id=f.upstream_resource_id \
              LEFT JOIN namespaces upstream_owner ON upstream_owner.id=upstream.owner_namespace_id \
+             LEFT JOIN skill_private_workspaces own_upstream ON own_upstream.resource_id=upstream.id AND own_upstream.workspace_user_id=$1 AND upstream.deleted_at IS NULL \
+             LEFT JOIN users publisher ON publisher.namespace_id=upstream.owner_namespace_id \
+             LEFT JOIN private_skill_shares ps ON ps.resource_id=upstream.id AND ps.recipient_user_id=$1 \
+             LEFT JOIN skill_private_workspaces shared_upstream ON shared_upstream.resource_id=ps.resource_id AND shared_upstream.workspace_user_id=publisher.id AND upstream.deleted_at IS NULL \
+             LEFT JOIN skill_releases upstream_release ON upstream_release.resource_id=upstream.id AND upstream_release.version=upstream.latest_release_version AND upstream.deleted_at IS NULL \
              WHERE r.kind='skill' AND r.deleted_at IS NULL \
                AND COALESCE(f.promotion_pending,FALSE)=FALSE \
              ORDER BY r.slug,r.id",
@@ -124,8 +131,12 @@ impl Registry {
         tx.commit().await.map_err(internal_api_error)?;
 
         let mut skills = Vec::with_capacity(rows.len());
+        let mut upstream_heads = BTreeMap::new();
         for row in rows {
             let fork = fork_provenance(&row)?;
+            if let (Some(fork), Some(head)) = (&fork, &row.upstream_head) {
+                upstream_heads.insert(fork.upstream_resource_id.clone(), hex::encode(head));
+            }
             let manifest = serde_json::from_value(row.manifest_json)
                 .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
             let revision_id = decode_32(&row.revision_id, "stored revision ID")?;
@@ -165,6 +176,8 @@ impl Registry {
             });
         }
         Ok(PrivateSkillCatalog {
+            user_id: authority.user_id.to_string(),
+            upstream_heads,
             skills,
             quarantined,
         })

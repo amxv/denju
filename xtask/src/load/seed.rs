@@ -1,4 +1,4 @@
-use denju_core::{OwnedSkillEntry, build_deterministic_skill_snapshot};
+use denju_core::{OwnedSkillEntry, build_package_snapshot};
 use denju_registry::Registry;
 
 #[derive(Debug, Clone)]
@@ -18,7 +18,7 @@ pub(super) async fn seed_public_catalog(
     for index in 0..count {
         let name = format!("load-skill-{index:04}");
         let skill_md = format!(
-            "---\nname: {name}\ndescription: Denju benchmark catalog skill {index}.\n---\n# Load skill {index}\n"
+            "---\nname: {name}\ndescription: Denju benchmark catalog skill {index}.\nmetadata:\n  denju-include: notes.txt\n---\n# Load skill {index}\n"
         );
         let entries = vec![
             OwnedSkillEntry::File {
@@ -32,7 +32,7 @@ pub(super) async fn seed_public_catalog(
                 executable: false,
             },
         ];
-        let snapshot = build_deterministic_skill_snapshot(&name, &entries)
+        let snapshot = build_package_snapshot(&name, &entries)
             .map_err(|error| error.to_string())?;
         let detail = registry
             .seed_public_skill(owner, &snapshot, &entries)

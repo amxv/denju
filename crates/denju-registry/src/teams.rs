@@ -454,7 +454,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 
@@ -549,7 +548,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 
@@ -625,7 +623,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 
@@ -707,7 +704,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 }

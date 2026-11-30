@@ -52,14 +52,18 @@ pub async fn scan_owned_workspace(
     let paths = paths.clone();
     let record = record.clone();
     let resource_id = record.resource_id.clone();
+    let review = db.requires_package_review(resource_id.clone()).await?;
     let scan = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        scan_filesystem(&paths, &record, &previous, force_full_hash)
+        scan_filesystem(&paths, &record, &previous, force_full_hash, review)
     })
     .await
     .map_err(|error| {
         WorkspaceScanError::Corrupt(format!("workspace scan task failed: {error}"))
     })??;
+    if review {
+        db.finish_package_review(resource_id.clone()).await?;
+    }
     db.replace_workspace_file_index(resource_id, scan.index)
         .await?;
     Ok(WorkspaceScan {
@@ -81,6 +85,7 @@ fn scan_filesystem(
     record: &OwnedSkillRecord,
     previous: &BTreeMap<String, WorkspaceFileRecord>,
     force_full_hash: bool,
+    review: bool,
 ) -> Result<FilesystemScan, WorkspaceScanError> {
     let canonical = paths.skills.join(&record.owner).join(&record.skill_name);
     let root = fs::canonicalize(&canonical).map_err(|error| {
@@ -100,8 +105,26 @@ fn scan_filesystem(
     let mut index = Vec::new();
     let mut skill_md = None;
     let mut stats = WorkspaceScanStats::default();
+    let (files, dirs) =
+        crate::declared_package_paths(&root).map_err(WorkspaceScanError::Validation)?;
 
-    for item in WalkDir::new(&root).follow_links(false).min_depth(1) {
+    let selected = WalkDir::new(&root)
+        .follow_links(false)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|entry| {
+            let Some(relative) = entry
+                .path()
+                .strip_prefix(&root)
+                .ok()
+                .and_then(|p| p.to_str())
+            else {
+                return false;
+            };
+            let path = relative.replace(std::path::MAIN_SEPARATOR, "/");
+            files.contains(&path) || dirs.contains(&path)
+        });
+    for item in selected {
         let item = item.map_err(WorkspaceScanError::Walk)?;
         let relative = item.path().strip_prefix(&root).map_err(|error| {
             WorkspaceScanError::Corrupt(format!("workspace entry escaped root: {error}"))
@@ -181,6 +204,8 @@ fn scan_filesystem(
                 (blob, bytes)
             } else {
                 let bytes = fs::read(item.path())?;
+                denju_core::validate_package_file(&path, &bytes)
+                    .map_err(WorkspaceScanError::Validation)?;
                 let blob = BlobId::hash(&bytes);
                 store_workspace_blob(paths, blob, &bytes)?;
                 stats.hashed_files += 1;
@@ -223,6 +248,27 @@ fn scan_filesystem(
             requested: declared,
         });
     }
+    if review && files.len() == 1 {
+        let doc = denju_core::parse_skill_document(&declared, &skill_md)
+            .map_err(|e| WorkspaceScanError::Validation(e.to_string()))?;
+        if !doc.frontmatter().metadata().contains_key("denju-include")
+            && (previous.keys().any(|p| p != "SKILL.md")
+                || fs::read_dir(&root)?.any(|e| e.is_ok_and(|e| e.file_name() != "SKILL.md")))
+        {
+            return Err(WorkspaceScanError::Validation("review this existing skill before syncing: declare the files to keep in metadata.denju-include, or set it to an empty string to distribute only SKILL.md".into()));
+        }
+    }
+    if manifest_entries
+        .iter()
+        .filter(|e| matches!(e, SkillManifestEntry::File { .. }))
+        .count()
+        != files.len()
+    {
+        return Err(WorkspaceScanError::Validation(
+            "declared files changed during workspace scan".into(),
+        ));
+    }
+    denju_core::check_manifest_budget(&manifest_entries).map_err(WorkspaceScanError::Validation)?;
     let manifest =
         build_skill_manifest_from_hashed_entries(&record.skill_name, &skill_md, manifest_entries)
             .map_err(|error| WorkspaceScanError::Validation(error.to_string()))?;
@@ -387,7 +433,7 @@ mod tests {
         let entries = vec![
             denju_core::OwnedSkillEntry::File {
                 path: "SKILL.md".into(),
-                bytes: b"---\nname: review\ndescription: Reviews code.\n---\n# Review\n".to_vec(),
+                bytes: b"---\nname: review\ndescription: Reviews code.\nmetadata:\n  denju-include: |-\n    a.txt\n    b.txt\n---\n# Review\n".to_vec(),
                 executable: false,
             },
             denju_core::OwnedSkillEntry::File {

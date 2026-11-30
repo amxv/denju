@@ -1,6 +1,6 @@
 # Denju operator and quarantine wire contract v1
 
-The registry exposes a dedicated operator authority surface without adding operator powers to the end-user `denju` CLI. PostgreSQL/current refs remain authoritative; quarantine uses the same resource generation, durable authority-event, outbox, SSE wake, and reconciliation model as other authority changes.
+The registry exposes a dedicated operator authority surface. Quarantine advances the resource generation in PostgreSQL so a client can discover the change at its next update check. The registry enforces quarantine on requests immediately.
 
 ## Operator credentials
 

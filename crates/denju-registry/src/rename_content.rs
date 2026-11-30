@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use denju_core::{
-    BlobId, OwnedSkillEntry, build_deterministic_skill_snapshot, validate_declared_skill_manifest,
+    BlobId, OwnedSkillEntry, build_package_snapshot, validate_declared_skill_manifest,
 };
 use denju_wire::{ApiError, ApiErrorCode, PublicSkillManifest};
 use serde_json::Value;
@@ -109,35 +109,15 @@ impl Registry {
             staging.insert(blob, (size, row.staging_key));
         }
 
-        let mut canonical = BTreeMap::<BlobId, (i64, String)>::new();
-        for (blob, expected_size) in &expected_blobs {
-            if staging.contains_key(blob) {
-                continue;
-            }
-            let row = sqlx::query_as::<_, (i64, String)>(
-                "SELECT cb.size_bytes,cb.object_key FROM namespace_blob_reachability nbr \
-                 JOIN canonical_blobs cb ON cb.blob_id=nbr.blob_id \
-                 WHERE nbr.namespace_id=$1 AND nbr.blob_id=$2",
-            )
-            .bind(expectation.namespace_id)
-            .bind(blob.as_bytes().as_slice())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(internal_api_error)?
-            .ok_or_else(|| {
-                ApiError::new(
-                    ApiErrorCode::InvalidRequest,
-                    "prepared rename object proof is missing; retry the rename",
-                )
-            })?;
-            if u64::try_from(row.0).ok() != Some(*expected_size) {
-                return Err(ApiError::new(
-                    ApiErrorCode::Internal,
-                    "canonical object size is invalid",
-                ));
-            }
-            canonical.insert(*blob, row);
-        }
+        self.renew_staging_leases(staging.values().map(|(_, key)| key.clone()).collect())
+            .await?;
+        let canonical = crate::ingest_storage::proven_blob_keys(
+            &mut tx,
+            operation.namespace_id,
+            &expected_blobs,
+            &staging,
+        )
+        .await?;
         tx.commit().await.map_err(internal_api_error)?;
 
         let mut bytes_by_blob = BTreeMap::<BlobId, Vec<u8>>::new();
@@ -154,11 +134,11 @@ impl Registry {
                     .await
                     .map_err(object_store_api_error)?
             } else {
-                let row = canonical.get(blob).ok_or_else(|| {
+                let key = canonical.get(blob).ok_or_else(|| {
                     ApiError::new(ApiErrorCode::Internal, "canonical object proof disappeared")
                 })?;
                 self.objects
-                    .get(&row.1)
+                    .get(key)
                     .await
                     .map_err(object_store_api_error)?
             };
@@ -166,7 +146,7 @@ impl Registry {
             bytes_by_blob.insert(*blob, bytes);
         }
         let entries = owned_entries_from_manifest(&manifest, &bytes_by_blob)?;
-        let snapshot = build_deterministic_skill_snapshot(expectation.current_name, &entries)
+        let snapshot = build_package_snapshot(expectation.current_name, &entries)
             .map_err(|error| ApiError::new(ApiErrorCode::InvalidRequest, error.to_string()))?;
         if snapshot.manifest() != &manifest {
             return Err(ApiError::new(

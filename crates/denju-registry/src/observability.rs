@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
@@ -13,10 +13,6 @@ static OUTBOX_EVENTS_DISPATCHED_TOTAL: AtomicU64 = AtomicU64::new(0);
 static RECONCILE_REQUESTS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static RECONCILE_KNOWN_ROOTS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static RECONCILE_CHANGED_ROOTS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static WAKE_LISTENER_CONNECTIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static WAKE_LISTENER_ERRORS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static WAKE_NOTIFICATIONS_TOTAL: AtomicU64 = AtomicU64::new(0);
-static WAKE_LISTENER_CONNECTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RegistryMetricsSnapshot {
@@ -29,10 +25,6 @@ pub struct RegistryMetricsSnapshot {
     pub reconcile_requests_total: u64,
     pub reconcile_known_roots_total: u64,
     pub reconcile_changed_roots_total: u64,
-    pub wake_listener_connections_total: u64,
-    pub wake_listener_errors_total: u64,
-    pub wake_notifications_total: u64,
-    pub wake_listener_connected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,20 +64,6 @@ pub(crate) fn record_reconcile(known_roots: usize, changed_roots: usize) {
     RECONCILE_CHANGED_ROOTS_TOTAL.fetch_add(changed_roots as u64, Ordering::Relaxed);
 }
 
-pub(crate) fn record_wake_listener_connected() {
-    WAKE_LISTENER_CONNECTIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
-    WAKE_LISTENER_CONNECTED.store(true, Ordering::Release);
-}
-
-pub(crate) fn record_wake_listener_error() {
-    WAKE_LISTENER_ERRORS_TOTAL.fetch_add(1, Ordering::Relaxed);
-    WAKE_LISTENER_CONNECTED.store(false, Ordering::Release);
-}
-
-pub(crate) fn record_wake_notification() {
-    WAKE_NOTIFICATIONS_TOTAL.fetch_add(1, Ordering::Relaxed);
-}
-
 fn snapshot() -> RegistryMetricsSnapshot {
     RegistryMetricsSnapshot {
         database_errors_total: DATABASE_ERRORS_TOTAL.load(Ordering::Relaxed),
@@ -97,10 +75,6 @@ fn snapshot() -> RegistryMetricsSnapshot {
         reconcile_requests_total: RECONCILE_REQUESTS_TOTAL.load(Ordering::Relaxed),
         reconcile_known_roots_total: RECONCILE_KNOWN_ROOTS_TOTAL.load(Ordering::Relaxed),
         reconcile_changed_roots_total: RECONCILE_CHANGED_ROOTS_TOTAL.load(Ordering::Relaxed),
-        wake_listener_connections_total: WAKE_LISTENER_CONNECTIONS_TOTAL.load(Ordering::Relaxed),
-        wake_listener_errors_total: WAKE_LISTENER_ERRORS_TOTAL.load(Ordering::Relaxed),
-        wake_notifications_total: WAKE_NOTIFICATIONS_TOTAL.load(Ordering::Relaxed),
-        wake_listener_connected: WAKE_LISTENER_CONNECTED.load(Ordering::Acquire),
     }
 }
 

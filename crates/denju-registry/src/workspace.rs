@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, str::FromStr};
 
 use denju_core::{
     AuthorPrincipalId, BlobId, OperationId, ResourceId, Revision, RevisionId,
-    build_deterministic_skill_snapshot, parse_skill_document, validate_declared_skill_manifest,
+    build_package_snapshot, parse_skill_document, validate_declared_skill_manifest,
 };
 use denju_wire::{
     ApiError, ApiErrorCode, PrivateRevisionCommitRequest, PrivateRevisionCommitResponse,
@@ -106,6 +106,8 @@ impl Registry {
             .map_err(|error| ApiError::new(ApiErrorCode::InvalidRequest, error))?;
         validate_declared_skill_manifest(&manifest)
             .map_err(|error| ApiError::new(ApiErrorCode::InvalidRequest, error.to_string()))?;
+        denju_core::check_manifest_budget(manifest.entries())
+            .map_err(|e| ApiError::new(ApiErrorCode::QuotaExceeded, e))?;
         let blobs = manifest_blobs(&manifest)?;
         for size in blobs.values() {
             if *size > self.limits.max_object_bytes {
@@ -424,64 +426,15 @@ impl Registry {
             staging.insert(blob, (size, row.staging_key));
         }
 
-        let mut canonical_objects = BTreeMap::<BlobId, (u64, String)>::new();
-        for (blob, expected_size) in &expected_blobs {
-            if staging.contains_key(blob) {
-                continue;
-            }
-            let row = sqlx::query_as::<_, (i64, String)>(
-                "SELECT cb.size_bytes,cb.object_key FROM namespace_blob_reachability nbr \
-                 JOIN canonical_blobs cb ON cb.blob_id=nbr.blob_id \
-                 WHERE nbr.namespace_id=$1 AND nbr.blob_id=$2",
-            )
-            .bind(operation.namespace_id)
-            .bind(blob.as_bytes().as_slice())
-            .fetch_optional(&mut *read_tx)
-            .await
-            .map_err(internal_api_error)?
-            .ok_or_else(|| {
-                ApiError::new(
-                    ApiErrorCode::InvalidRequest,
-                    "required object proof is missing; rerun revision prepare",
-                )
-            })?;
-            let stored_size = u64::try_from(row.0).map_err(|_| {
-                ApiError::new(ApiErrorCode::Internal, "canonical object size is invalid")
-            })?;
-            if stored_size != *expected_size {
-                return Err(ApiError::new(
-                    ApiErrorCode::Internal,
-                    "canonical object size is invalid",
-                ));
-            }
-            canonical_objects.insert(*blob, (stored_size, row.1));
-        }
-
-        let mut bytes_by_blob = BTreeMap::<BlobId, Vec<u8>>::new();
-        for (blob, expected_size) in &expected_blobs {
-            let bytes = if let Some((staged_size, key)) = staging.get(blob) {
-                if staged_size != expected_size {
-                    return Err(ApiError::new(
-                        ApiErrorCode::InvalidRequest,
-                        "staged object size intent changed",
-                    ));
-                }
-                self.objects
-                    .get(key)
-                    .await
-                    .map_err(object_store_api_error)?
-            } else {
-                let (_, key) = canonical_objects.get(blob).ok_or_else(|| {
-                    ApiError::new(ApiErrorCode::Internal, "canonical object proof disappeared")
-                })?;
-                self.objects
-                    .get(key)
-                    .await
-                    .map_err(object_store_api_error)?
-            };
-            verify_blob(*blob, *expected_size, &bytes)?;
-            bytes_by_blob.insert(*blob, bytes);
-        }
+        self.renew_staging_leases(staging.values().map(|(_, key)| key.clone()).collect())
+            .await?;
+        let canonical_objects = crate::ingest_storage::proven_blob_keys(
+            &mut read_tx,
+            operation.namespace_id,
+            &expected_blobs,
+            &staging,
+        )
+        .await?;
 
         let resource = sqlx::query_as::<_, (String, Uuid)>(
             "SELECT slug,owner_namespace_id FROM resources WHERE id=$1 AND kind='skill' AND deleted_at IS NULL",
@@ -504,12 +457,38 @@ impl Registry {
         )
         .await?;
         read_tx.commit().await.map_err(internal_api_error)?;
+        let mut bytes_by_blob = BTreeMap::<BlobId, Vec<u8>>::new();
+        for (blob, expected_size) in &expected_blobs {
+            let bytes = if let Some((staged_size, key)) = staging.get(blob) {
+                if staged_size != expected_size {
+                    return Err(ApiError::new(
+                        ApiErrorCode::InvalidRequest,
+                        "staged object size intent changed",
+                    ));
+                }
+                self.objects
+                    .get(key)
+                    .await
+                    .map_err(object_store_api_error)?
+            } else {
+                let key = canonical_objects.get(blob).ok_or_else(|| {
+                    ApiError::new(ApiErrorCode::Internal, "canonical object proof disappeared")
+                })?;
+                self.objects
+                    .get(key)
+                    .await
+                    .map_err(object_store_api_error)?
+            };
+            verify_blob(*blob, *expected_size, &bytes)?;
+            bytes_by_blob.insert(*blob, bytes);
+        }
+
         let owned_entries = owned_entries_from_manifest(&manifest, &bytes_by_blob)?;
         let validation_name = operation
             .historical_skill_name
             .as_deref()
             .unwrap_or(&resource.0);
-        let snapshot = build_deterministic_skill_snapshot(validation_name, &owned_entries)
+        let snapshot = build_package_snapshot(validation_name, &owned_entries)
             .map_err(|error| ApiError::new(ApiErrorCode::InvalidRequest, error.to_string()))?;
         if snapshot.manifest() != &manifest {
             return Err(ApiError::new(
@@ -546,9 +525,8 @@ impl Registry {
                 .map_err(object_store_api_error)?;
         }
         let snapshot_sha = BlobId::hash(snapshot.bytes());
-        let snapshot_key = format!("snapshots/sha256/{snapshot_sha}.tar.zst");
-        self.objects
-            .put(&snapshot_key, snapshot.bytes())
+        let snapshot_key = self
+            .store_snapshot(snapshot.bytes())
             .await
             .map_err(object_store_api_error)?;
 
@@ -825,7 +803,7 @@ impl Registry {
         .await
         .map_err(internal_api_error)?;
         if !resource_authority.is_team {
-            crate::release::enqueue_resource_wake(&mut tx, operation.resource_id, wake_generation)
+            crate::release::record_resource_change(&mut tx, operation.resource_id, wake_generation)
                 .await?;
         }
         tx.commit().await.map_err(internal_api_error)?;
@@ -833,7 +811,6 @@ impl Registry {
         for (_, key) in staging.values() {
             let _ = self.objects.delete(key).await;
         }
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 
@@ -841,6 +818,8 @@ impl Registry {
         &self,
         rows: Vec<StagingRow>,
     ) -> Result<Vec<StagedBlobUpload>, ApiError> {
+        self.renew_staging_leases(rows.iter().map(|row| row.staging_key.clone()).collect())
+            .await?;
         let mut uploads = Vec::with_capacity(rows.len());
         for row in rows {
             let blob = decode_32(&row.blob_id, "staging blob ID")?;

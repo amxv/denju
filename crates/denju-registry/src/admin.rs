@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::{
     Registry, internal_api_error,
     lifecycle::{generation_u64, next_generation, resolve_active_skill_locator_tx},
-    outbox::enqueue_resource_wake_with_event,
+    outbox::record_named_resource_event,
     pack_storage::load_pack_by_locator,
 };
 
@@ -325,7 +325,7 @@ impl Registry {
                 .execute(&mut *tx)
                 .await
                 .map_err(internal_api_error)?;
-            enqueue_resource_wake_with_event(
+            record_named_resource_event(
                 &mut tx,
                 resource_id,
                 generation_u64(next)?,
@@ -392,9 +392,6 @@ impl Registry {
         .await
         .map_err(internal_api_error)?;
         tx.commit().await.map_err(internal_api_error)?;
-        if changed {
-            let _ = self.drain_outbox(64).await;
-        }
         Ok(outcome)
     }
 

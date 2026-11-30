@@ -9,7 +9,7 @@ use denju_wire::{
 use uuid::Uuid;
 
 use crate::{
-    Registry, RegistryWake,
+    Registry,
     admin::{active_quarantines_for_resources, effective_quarantine_tx},
     identity_support::SubscriptionSubject,
     internal_api_error,
@@ -316,11 +316,6 @@ impl Registry {
             }
         }
         tx.commit().await.map_err(internal_api_error)?;
-        // Subscription membership changes the per-connection reverse watch set. Wake local
-        // listeners without exposing any resource ID so a long-lived daemon reconnects and
-        // rebuilds that disposable index from authoritative subscription rows.
-        let _ = self.wake_tx.send(RegistryWake::ResyncAll);
-
         Ok(SubscriptionMutationResponse {
             resource_id: resource_id.to_string(),
             subscribed,
@@ -333,6 +328,78 @@ impl Registry {
         &self,
         bearer: &str,
     ) -> Result<SubscriptionCatalog, ApiError> {
+        let (rows, quarantined) = self.subscription_rows(bearer, &[]).await?;
+        let mut skills = Vec::with_capacity(rows.len());
+        for row in rows {
+            skills.push(self.subscription_download(row).await?);
+        }
+        Ok(SubscriptionCatalog {
+            skills,
+            quarantined,
+        })
+    }
+
+    pub async fn reconcile_subscriptions(
+        &self,
+        bearer: &str,
+        request: &denju_wire::SyncReconcileRequest,
+    ) -> Result<denju_wire::SyncReconcileResponse, ApiError> {
+        let (rows, quarantined) = self.subscription_rows(bearer, &request.known).await?;
+        let known = request
+            .known
+            .iter()
+            .map(|item| (item.resource_id.as_str(), item))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut desired_ids = quarantined
+            .iter()
+            .map(|item| item.resource_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut skills = Vec::new();
+        for row in rows {
+            let id = row.id.to_string();
+            let unchanged = known.get(id.as_str()).is_some_and(|local| {
+                Some(local.generation) == u64::try_from(row.generation).ok()
+                    && local.revision_id == hex::encode(&row.revision_id)
+            });
+            desired_ids.insert(id);
+            if !unchanged {
+                skills.push(self.subscription_download(row).await?);
+            }
+        }
+        let removed_resource_ids = request
+            .known
+            .iter()
+            .filter(|item| !desired_ids.contains(&item.resource_id))
+            .map(|item| item.resource_id.clone())
+            .collect::<Vec<_>>();
+        crate::observability::record_reconcile(
+            request.known.len(),
+            skills.len() + removed_resource_ids.len() + quarantined.len(),
+        );
+        Ok(denju_wire::SyncReconcileResponse {
+            skills,
+            removed_resource_ids,
+            quarantined,
+        })
+    }
+
+    async fn subscription_download(
+        &self,
+        row: SubscriptionRow,
+    ) -> Result<SubscribedSkill, ApiError> {
+        let url = self
+            .objects
+            .presign_get(&row.snapshot_key)
+            .await
+            .map_err(|error| ApiError::new(ApiErrorCode::Unavailable, error.to_string()))?;
+        row.into_wire(url)
+    }
+
+    async fn subscription_rows(
+        &self,
+        bearer: &str,
+        known: &[denju_wire::SyncKnownResource],
+    ) -> Result<(Vec<SubscriptionRow>, Vec<QuarantinedResource>), ApiError> {
         let subject = self.subscription_subject(bearer).await?;
         let mut tx = match subject {
             SubscriptionSubject::Installation(installation_id) => {
@@ -428,12 +495,23 @@ impl Registry {
                 reason: active.reason.clone(),
             });
         }
+        let known = serde_json::Value::Object(
+            known
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.resource_id.clone(),
+                        serde_json::json!([entry.generation, entry.revision_id]),
+                    )
+                })
+                .collect(),
+        );
         let quarantined_resource_ids = quarantined_ids.iter().copied().collect::<Vec<_>>();
         let rows = match subject {
             SubscriptionSubject::Installation(installation_id) => {
                 sqlx::query_as::<_, SubscriptionRow>(
                     "SELECT r.id, COALESCE(n.slug,r.deleted_owner_slug) AS owner, r.slug AS name, r.description, r.generation, sr.version, sr.revision_id, \
-                            sr.manifest_json, sr.snapshot_key, sr.snapshot_sha256, sr.snapshot_size, s.pinned_release_version, \
+                            CASE WHEN ($3::jsonb -> r.id::text) = jsonb_build_array(r.generation,encode(sr.revision_id,'hex')) THEN 'null'::jsonb ELSE sr.manifest_json END AS manifest_json, sr.snapshot_key, sr.snapshot_sha256, sr.snapshot_size, s.pinned_release_version, \
                             s.retain_on_delete, r.deleted_at IS NOT NULL AS retained_after_delete, \
                             r.deprecated_at IS NOT NULL AS deprecated, replacement.id AS replacement_id, \
                             replacement_owner.slug AS replacement_owner, replacement.slug AS replacement_name, FALSE AS live_private \
@@ -453,6 +531,7 @@ impl Registry {
                 )
                 .bind(installation_id)
                 .bind(&quarantined_resource_ids)
+                .bind(&known)
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(internal_api_error)?
@@ -463,7 +542,7 @@ impl Registry {
                             CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.description ELSE r.description END AS description, r.generation, \
                             CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN NULL ELSE sr.version END AS version, \
                             CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.revision_id ELSE sr.revision_id END AS revision_id, \
-                            CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.manifest_json ELSE sr.manifest_json END AS manifest_json, \
+                            CASE WHEN ($3::jsonb -> r.id::text) = jsonb_build_array(r.generation,encode(CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.revision_id ELSE sr.revision_id END,'hex')) THEN 'null'::jsonb ELSE CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.manifest_json ELSE sr.manifest_json END END AS manifest_json, \
                             CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.snapshot_key ELSE sr.snapshot_key END AS snapshot_key, \
                             CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.snapshot_sha256 ELSE sr.snapshot_sha256 END AS snapshot_sha256, \
                             CASE WHEN n.kind='user' AND ps.resource_id IS NOT NULL AND r.deleted_at IS NULL AND s.pinned_release_version IS NULL AND NOT s.retain_on_delete THEN w.snapshot_size ELSE sr.snapshot_size END AS snapshot_size, s.pinned_release_version, \
@@ -493,28 +572,14 @@ impl Registry {
                 )
                 .bind(user_id)
                 .bind(&quarantined_resource_ids)
+                .bind(&known)
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(internal_api_error)?
             }
         };
         tx.commit().await.map_err(internal_api_error)?;
-        let mut skills = Vec::with_capacity(rows.len());
-        for row in rows {
-            if quarantined_ids.contains(&row.id) {
-                continue;
-            }
-            let snapshot_url = self
-                .objects
-                .presign_get(&row.snapshot_key)
-                .await
-                .map_err(|error| ApiError::new(ApiErrorCode::Unavailable, error.to_string()))?;
-            skills.push(row.into_wire(snapshot_url)?);
-        }
-        Ok(SubscriptionCatalog {
-            skills,
-            quarantined,
-        })
+        Ok((rows, quarantined))
     }
 }
 

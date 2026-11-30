@@ -1,7 +1,7 @@
 use std::{fs, str::FromStr};
 
 use denju_core::{
-    ResourceLocator, SkillMergeResult, build_deterministic_skill_snapshot, merge_skill_entries,
+    ResourceLocator, SkillMergeResult, build_package_snapshot, merge_skill_entries,
     rewrite_skill_document_name, skill_document_declared_name, validate_skill_snapshot,
 };
 use denju_local::{
@@ -185,8 +185,7 @@ pub(crate) async fn resolve(
         }
     };
     normalize_skill_name(&mut merged, &target.name)?;
-    let snapshot =
-        build_deterministic_skill_snapshot(&target.name, &merged).map_err(local_error)?;
+    let snapshot = build_package_snapshot(&target.name, &merged).map_err(local_error)?;
     let manifest = PublicSkillManifest::from_core(snapshot.manifest());
     if manifest == target.manifest {
         finish_merge_resolution(

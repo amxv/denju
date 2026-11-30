@@ -4,7 +4,7 @@ Root `AGENTS.md` applies. This crate executes remote registry/data-plane operati
 
 ## Keep here
 
-- pooled HTTPS JSON client, SSE connection/reconnect, auth header/session handling
+- pooled HTTPS JSON client, generation checks, auth header/session handling
 - presigned S3 transfer execution and transfer retry/concurrency mechanics
 
 ## Invariants

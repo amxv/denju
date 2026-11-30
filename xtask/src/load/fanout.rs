@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use denju_registry::Registry;
 use denju_wire::{
@@ -100,16 +100,10 @@ pub(super) async fn exercise_pack_fanout(
             skill.resource_id
         ),
     )?;
-    let mut sse = reqwest::Client::new()
-        .get(format!("http://127.0.0.1:{SERVER_TWO_PORT}/v1/events"))
-        .bearer_auth(SUBSCRIBER_BEARER)
-        .send()
+    let before = registry
+        .public_sync_generation()
         .await
-        .map_err(|error| format!("open online subscriber SSE: {error}"))?;
-    if !sse.status().is_success() {
-        return Err(format!("online subscriber SSE returned {}", sse.status()));
-    }
-
+        .map_err(|e| e.message)?;
     let operation = Uuid::now_v7().to_string();
     let request_hash =
         publish_skill_request_hash(&operation, &skill.resource_id, 2, false, None, &[])
@@ -149,16 +143,16 @@ pub(super) async fn exercise_pack_fanout(
             "publish mutated direct subscriber rows: {subscription_rows_before_publish} -> {subscription_rows_after_publish}"
         ));
     }
-    let chunk = tokio::time::timeout(Duration::from_secs(2), sse.chunk())
-        .await
-        .map_err(|_| "online subscriber SSE update exceeded two seconds".to_owned())?
-        .map_err(|error| format!("read online subscriber SSE: {error}"))?
-        .ok_or_else(|| "online subscriber SSE closed before a publish hint".to_owned())?;
-    let hint = String::from_utf8_lossy(&chunk);
-    if !hint.contains(&skill.resource_id) && !hint.contains("resync_all") {
-        return Err(format!(
-            "online SSE hint did not identify the published skill: {hint}"
-        ));
+    let generation = reqwest::get(format!(
+        "http://127.0.0.1:{SERVER_TWO_PORT}/v1/sync/public-generation"
+    ))
+    .await
+    .map_err(|e| e.to_string())?
+    .json::<String>()
+    .await
+    .map_err(|e| e.to_string())?;
+    if generation == before {
+        return Err("second instance missed the published generation".into());
     }
     let reconcile = registry
         .reconcile_subscriptions(

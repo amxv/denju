@@ -26,16 +26,17 @@ mod proposal_metadata;
 mod proposals;
 mod public_registry;
 mod public_seed;
-mod realtime;
 mod release;
 mod release_validation;
 mod rename_content;
 mod revision_graph;
 mod rls;
 mod sharing;
+mod snapshot_storage;
 mod social;
 mod subscription_access;
 mod subscriptions;
+mod sync_generation;
 mod team_access;
 mod team_policy;
 mod team_rename;
@@ -45,11 +46,7 @@ mod workspace;
 mod workspace_conflict;
 mod workspace_storage;
 
-use std::{
-    str::FromStr,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{str::FromStr, time::Duration};
 
 use aws_credential_types::Credentials;
 use aws_sdk_s3::{
@@ -61,19 +58,15 @@ use denju_wire::{
     RegistryCapabilities, RegistryLimits, RequestHash, create_installation_request_hash,
 };
 use sha2::{Digest, Sha256};
-use sqlx::{
-    Connection, PgPool,
-    postgres::{PgConnection, PgPoolOptions},
-};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use thiserror::Error;
-use tokio::sync::broadcast;
 use url::Url;
 use uuid::Uuid;
 
 pub use observability::{RegistryMetricsSnapshot, RegistryOperationalMetrics};
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-const EXPECTED_SCHEMA_VERSION: i64 = 17;
+const EXPECTED_SCHEMA_VERSION: i64 = 18;
 const SNAPSHOT_URL_TTL: Duration = Duration::from_secs(5 * 60);
 const STAGING_URL_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -86,10 +79,6 @@ pub struct RegistrySettings {
     /// Background/recovery SQL. This URL must authenticate directly as the separate restricted
     /// `denju_worker` login role and must not be usable by the request pool.
     pub database_worker_url: String,
-    /// Optional session-mode/direct PostgreSQL URL used only for LISTEN/NOTIFY. Never point
-    /// this at a transaction-mode pooler such as Neon's pooled endpoint. It must authenticate
-    /// directly as `denju_app`, like the request pool.
-    pub database_listen_url: Option<String>,
     pub public_origin: Url,
     /// S3 endpoint used by the registry process for SDK reads/writes.
     pub object_store_endpoint: Url,
@@ -113,15 +102,6 @@ pub struct Registry {
     public_origin: Url,
     limits: RegistryLimits,
     gc_grace: Duration,
-    wake_tx: broadcast::Sender<RegistryWake>,
-    database_listen_url: Option<String>,
-    wake_listener_started: Arc<AtomicBool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RegistryWake {
-    Resource { resource_id: Uuid, generation: u64 },
-    ResyncAll,
 }
 
 impl Registry {
@@ -131,11 +111,7 @@ impl Registry {
             connect_role_pool(&settings.database_worker_url, 4, DatabaseRole::Worker).await?;
         validate_database_role(&pool, DatabaseRole::App).await?;
         validate_database_role(&worker_pool, DatabaseRole::Worker).await?;
-        if let Some(database_listen_url) = settings.database_listen_url.as_deref() {
-            validate_direct_database_role(database_listen_url, DatabaseRole::App).await?;
-        }
         let objects = ObjectStore::new(&settings);
-        let (wake_tx, _) = broadcast::channel(256);
         Ok(Self {
             pool,
             worker_pool,
@@ -143,14 +119,7 @@ impl Registry {
             public_origin: settings.public_origin,
             limits: settings.limits,
             gc_grace: settings.gc_grace,
-            wake_tx,
-            database_listen_url: settings.database_listen_url,
-            wake_listener_started: Arc::new(AtomicBool::new(false)),
         })
-    }
-
-    pub fn subscribe_wakes(&self) -> broadcast::Receiver<RegistryWake> {
-        self.wake_tx.subscribe()
     }
 
     pub async fn migrate(database_url: &str) -> Result<(), RegistryError> {
@@ -440,39 +409,6 @@ async fn validate_database_role(
     Ok(())
 }
 
-async fn validate_direct_database_role(
-    database_url: &str,
-    expected: DatabaseRole,
-) -> Result<(), RegistryError> {
-    let mut connection = PgConnection::connect(database_url).await?;
-    let row = sqlx::query_as::<_, (String, String, bool, bool, bool, bool, bool)>(
-        "SELECT current_user,session_user,role.rolsuper,role.rolbypassrls,role.rolcanlogin, \
-                pg_has_role(session_user,$1,'SET'), \
-                EXISTS(SELECT 1 FROM pg_roles target WHERE target.rolname<>session_user \
-                  AND (target.rolsuper OR target.rolbypassrls) \
-                  AND pg_has_role(session_user,target.oid,'SET')) \
-         FROM pg_roles role WHERE role.rolname=current_user",
-    )
-    .bind(expected.other().name())
-    .fetch_one(&mut connection)
-    .await?;
-    connection.close().await?;
-    if row.0 != expected.name()
-        || row.1 != expected.name()
-        || row.2
-        || row.3
-        || !row.4
-        || row.5
-        || row.6
-    {
-        return Err(RegistryError::SecurityBoundary(format!(
-            "direct database connection must authenticate as isolated non-bypass role {}",
-            expected.name()
-        )));
-    }
-    Ok(())
-}
-
 #[derive(Clone)]
 struct ObjectStore {
     client: S3Client,
@@ -630,7 +566,6 @@ mod object_store_tests {
         RegistrySettings {
             database_url: "postgresql://app@localhost/denju".to_owned(),
             database_worker_url: "postgresql://worker@localhost/denju".to_owned(),
-            database_listen_url: None,
             public_origin: Url::parse("http://127.0.0.1:7788").unwrap(),
             object_store_endpoint: Url::parse("http://garage:3900").unwrap(),
             object_store_presign_endpoint: Url::parse("http://127.0.0.1:53900").unwrap(),

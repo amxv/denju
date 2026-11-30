@@ -19,6 +19,15 @@ pub(super) async fn recover(
         .drain_pack_release_events(256)
         .await
         .map_err(ApiResponseError)?;
+    registry.drain_blob_gc(64).await.map_err(ApiResponseError)?;
+    registry
+        .drain_snapshot_gc(64)
+        .await
+        .map_err(ApiResponseError)?;
+    registry
+        .drain_staging_gc(64)
+        .await
+        .map_err(ApiResponseError)?;
     Ok(Json(RecoveryDrainResponse {
         outbox_dispatched,
         pack_revisions_processed: packs.processed_pack_revisions,

@@ -67,7 +67,6 @@ pub(super) fn registry_settings(port: u16) -> RegistrySettings {
     RegistrySettings {
         database_url: database_url("denju_app", "denju-app-dev-only"),
         database_worker_url: database_url("denju_worker", "denju-worker-dev-only"),
-        database_listen_url: Some(database_url("denju_app", "denju-app-dev-only")),
         public_origin: Url::parse(&format!("http://127.0.0.1:{port}/")).expect("load URL"),
         object_store_endpoint: Url::parse("http://127.0.0.1:53900").expect("Garage URL"),
         object_store_presign_endpoint: Url::parse("http://127.0.0.1:53900").expect("Garage URL"),
@@ -101,10 +100,6 @@ fn server_env(port: u16) -> Vec<(String, String)> {
         (
             "DENJU_DATABASE_WORKER_URL".to_owned(),
             database_url("denju_worker", "denju-worker-dev-only"),
-        ),
-        (
-            "DENJU_DATABASE_DIRECT_URL".to_owned(),
-            database_url("denju_app", "denju-app-dev-only"),
         ),
         (
             "DENJU_DATABASE_MIGRATION_URL".to_owned(),

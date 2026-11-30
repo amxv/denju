@@ -16,20 +16,40 @@ You must be signed in because import creates a skill owned by you or your team:
 denju import ~/.agents/skills/my-skill
 ```
 
-The directory name and `name` in `SKILL.md` must already match. Denju validates the complete skill before committing anything.
+The directory name and `name` in `SKILL.md` must match. Every skill includes its root `SKILL.md`. List additional files by exact relative path in frontmatter.
 
-Import is intentionally a transfer into Denju management. Denju verifies and stores the skill, creates the managed local copy and harness links, then removes the original discovery path only after the Denju-managed copy is ready. If the registry is unavailable or validation fails, the source stays untouched.
+```yaml
+---
+name: training-deck
+description: Build a narrated training deck.
+metadata:
+  denju-include: |-
+    scripts/build.py
+    templates/training.pptx
+    media/intro.mp3
+---
+```
+
+Run `denju import --dry-run ./training-deck` to see the selected files, total size, and omitted paths before contacting the registry. A missing declaration list selects only `SKILL.md`. Each declared path must identify a regular file. Directories, symlinks and wildcard patterns are rejected.
+
+| Content | Supported formats |
+| --- | --- |
+| Text and code | UTF-8 without NUL bytes, including extensionless scripts |
+| Images | PNG, JPEG, WebP |
+| Documents and templates | PDF, DOCX, DOTX, XLSX, XLTX, PPTX, POTX |
+| Audio | MP3, WAV, FLAC, AAC, M4A, Ogg audio, Opus |
+
+The complete skill may contain up to 256 files totaling 5 MiB before compression. Declared Office documents must match their internal package type. Macro-enabled Office formats are unsupported.
+
+After Denju creates and verifies the managed copy, it moves the complete original directory into a `.denju-import-backups` folder outside harness discovery roots. The import result prints the backup path. That copy preserves excluded local files.
 
 The imported skill starts private under your Denju name, for example `@alice/my-skill`.
 
 ## Private sync works before you publish
 
-Once the skill belongs to your account, Denju treats private synchronization as normal behavior—not as a separate feature you have to enable.
+Valid saves are recorded locally. A burst of unsent edits can produce one remote checkpoint. Once an upload starts, Denju preserves its parent and operation identity across retries. Intermediate local drafts are available only on the machine that captured them. Explicit sync or publish flushes pending edits. Published releases stay immutable.
 
-- valid saved changes become private history;
-- those revisions synchronize to your other signed-in Denju devices;
-- a newly signed-in device can receive your owned private skills along with your other account state;
-- the skill remains absent from the public catalog until you explicitly publish it.
+When upgrading an existing multi-file workspace, review the files to distribute and set `metadata.denju-include`. An explicitly empty string confirms that the skill should distribute only `SKILL.md`.
 
 If all you want is one private skill kept current between a laptop and workstation, you can stop here. `denju publish` is not required.
 

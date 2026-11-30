@@ -181,6 +181,9 @@ pub(crate) enum ResultPayload {
         #[serde(flatten)]
         outcome: ResourceTransferResponse,
     },
+    ImportPreview {
+        outcome: crate::owned::ImportPreview,
+    },
     Import {
         #[serde(flatten)]
         outcome: ImportOutcome,

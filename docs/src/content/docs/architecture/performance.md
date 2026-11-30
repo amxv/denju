@@ -25,13 +25,13 @@ For a cold install, deterministic compressed snapshots avoid turning a large ski
 
 Offline cost is based on the watched roots and missing current state, not event-log length.
 
-A client can miss thousands of wake hints and still converge by comparing current generations and heads.
+After an offline period, clients compare current generations and heads in one check.
 
 ## Do not write one row per subscriber
 
 Publishing a popular resource should not create durable update rows for every subscriber.
 
-The resource ref changes once. Connected clients receive disposable wake hints. Disconnected clients discover the new ref on reconciliation.
+The resource ref changes once. Connected clients check the current generation. Disconnected clients discover the new ref on reconciliation.
 
 Similarly, follow-latest pack fanout is durable bounded work outside the original skill-publish transaction rather than one unbounded synchronous transaction.
 
@@ -60,7 +60,7 @@ It exercises:
 - cold starts, concurrency, and horizontal instances;
 - large subscriber and dependent-pack shapes;
 - long-disconnected reconciliation;
-- SSE disconnect/reconnect and PostgreSQL listener loss;
+- public generation visibility across registry instances;
 - process termination and scale-to-zero recovery;
 - object-store interruption/restart;
 - local daemon memory and watcher behavior;

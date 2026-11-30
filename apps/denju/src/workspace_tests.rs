@@ -83,7 +83,34 @@ async fn fixture() -> (TempDir, LocalPaths, LocalDatabase, OwnedSkillRecord) {
 }
 
 fn skill_document(name: &str) -> String {
-    format!("---\nname: {name}\ndescription: Reviews code safely.\n---\n# Review\n")
+    format!(
+        "---\nname: {name}\ndescription: Reviews code safely.\nmetadata:\n  denju-include: notes.txt\n---\n# Review\n"
+    )
+}
+
+#[tokio::test]
+async fn only_unsent_linear_drafts_share_a_remote_checkpoint() {
+    let (_home, paths, db, _) = fixture().await;
+    let file = paths.skills.join("alice/review/notes.txt");
+    for text in ["first", "second"] {
+        fs::write(&file, text).unwrap();
+        let (pass, errors) = capture_local_edits(&paths, &db, true).await.unwrap();
+        assert!(errors.is_empty());
+        assert_eq!(pass.queued, 1);
+    }
+    let queue = db.queued_local_revisions().await.unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].expected_generation, 1);
+    assert!(
+        db.mark_upload_started(queue[0].operation_id.clone())
+            .await
+            .unwrap()
+    );
+    fs::write(&file, "third").unwrap();
+    capture_local_edits(&paths, &db, true).await.unwrap();
+    let queue = db.queued_local_revisions().await.unwrap();
+    assert_eq!(queue.len(), 2);
+    assert_eq!(queue[1].expected_head_revision_id, queue[0].revision_id);
 }
 
 #[tokio::test]

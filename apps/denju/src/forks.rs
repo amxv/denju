@@ -1,8 +1,8 @@
 use std::{fs, str::FromStr};
 
 use denju_core::{
-    AuthorPrincipalId, OperationId, ResourceId, Revision, RevisionId,
-    build_deterministic_skill_snapshot, skill_document_declared_name,
+    AuthorPrincipalId, OperationId, ResourceId, Revision, RevisionId, build_package_snapshot,
+    build_skill_manifest, skill_document_declared_name,
 };
 use denju_local::{
     DesiredSkillMaterialization, LocalDatabase, LocalForkRecord, LocalPaths, LocalRevisionRecord,
@@ -44,48 +44,20 @@ pub(crate) async fn protect_subscription_edits(
             continue;
         }
         let working = fs::canonicalize(&canonical).map_err(local_error)?;
-        let entries = match read_skill_source(&working) {
-            Ok(entries) => entries,
-            Err(error) => {
-                blockers.push(
-                    lock_invalid_edit(db, &subscription.resource_id, error.to_string()).await?,
-                );
-                continue;
-            }
-        };
-        let skill_md = entries.iter().find_map(|entry| match entry {
-            denju_core::OwnedSkillEntry::File { path, bytes, .. } if path == "SKILL.md" => {
-                Some(bytes.as_slice())
-            }
-            _ => None,
-        });
-        let desired_name = match skill_md
-            .ok_or_else(|| "edited subscription is missing SKILL.md".to_owned())
-            .and_then(|bytes| {
-                skill_document_declared_name(bytes).map_err(|error| error.to_string())
-            }) {
-            Ok(name) => name,
-            Err(error) => {
-                blockers.push(lock_invalid_edit(db, &subscription.resource_id, error).await?);
-                continue;
-            }
-        };
-        let snapshot = match build_deterministic_skill_snapshot(&desired_name, &entries) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                blockers.push(
-                    lock_invalid_edit(db, &subscription.resource_id, error.to_string()).await?,
-                );
-                continue;
-            }
-        };
-        if snapshot.manifest().root_tree().to_string() == subscription.desired_root_tree_id {
-            db.clear_subscription_edit_lock(subscription.resource_id)
-                .await
-                .map_err(local_error)?;
-            continue;
-        }
-
+        let (desired_name, snapshot) =
+            match changed_package(&working, &subscription.desired_root_tree_id) {
+                Ok(Some(changed)) => changed,
+                Ok(None) => {
+                    db.clear_subscription_edit_lock(subscription.resource_id)
+                        .await
+                        .map_err(local_error)?;
+                    continue;
+                }
+                Err(error) => {
+                    blockers.push(lock_invalid_edit(db, &subscription.resource_id, error).await?);
+                    continue;
+                }
+            };
         let upstream = ForkUpstream {
             resource_id: &subscription.resource_id,
             locator: &subscription.locator,
@@ -132,35 +104,11 @@ pub(crate) async fn protect_enforced_pack_edits(
             continue;
         }
         let working = fs::canonicalize(&canonical).map_err(local_error)?;
-        let entries = read_skill_source(&working).map_err(local_error)?;
-        let skill_md = entries.iter().find_map(|entry| match entry {
-            denju_core::OwnedSkillEntry::File { path, bytes, .. } if path == "SKILL.md" => {
-                Some(bytes.as_slice())
-            }
-            _ => None,
-        });
-        let desired_name = skill_md
-            .ok_or_else(|| {
-                RuntimeError::new(
-                    CliErrorCode::ContentVerification,
-                    format!(
-                        "edited enforced skill {} is missing SKILL.md",
-                        record.locator
-                    ),
-                )
-            })
-            .and_then(|bytes| {
-                skill_document_declared_name(bytes).map_err(|error| {
-                    RuntimeError::new(CliErrorCode::ContentVerification, error.to_string())
-                })
-            })?;
-        let snapshot =
-            build_deterministic_skill_snapshot(&desired_name, &entries).map_err(|error| {
-                RuntimeError::new(CliErrorCode::ContentVerification, error.to_string())
-            })?;
-        if snapshot.manifest().root_tree().to_string() == record.desired_root_tree_id {
+        let Some((desired_name, snapshot)) =
+            changed_package(&working, &record.desired_root_tree_id).map_err(local_error)?
+        else {
             continue;
-        }
+        };
         let upstream = ForkUpstream {
             resource_id: &record.resource_id,
             locator: &record.locator,
@@ -198,6 +146,51 @@ struct ForkUpstream<'a> {
     resource_id: &'a str,
     locator: &'a str,
     revision_id: &'a str,
+}
+
+fn changed_package(
+    path: &std::path::Path,
+    expected_root: &str,
+) -> Result<Option<(String, denju_core::DeterministicSkillSnapshot)>, String> {
+    let entries = denju_local::read_declared_package(path)?;
+    let document = entries
+        .iter()
+        .find_map(|entry| match entry {
+            denju_core::OwnedSkillEntry::File { path, bytes, .. } if path == "SKILL.md" => {
+                Some(bytes)
+            }
+            _ => None,
+        })
+        .ok_or("missing SKILL.md")?;
+    let name = skill_document_declared_name(document).map_err(|e| e.to_string())?;
+    let root = build_skill_manifest(&name, &entries)
+        .map_err(|e| e.to_string())?
+        .root_tree();
+    if root.to_string() == expected_root {
+        return Ok(None);
+    }
+    if entries.len() == 1
+        && !denju_core::parse_skill_document(&name, document)
+            .map_err(|e| e.to_string())?
+            .frontmatter()
+            .metadata()
+            .contains_key("denju-include")
+    {
+        let original = read_skill_source(path).map_err(|e| e.to_string())?;
+        if original.len() > 1 {
+            if build_skill_manifest(&name, &original)
+                .is_ok_and(|manifest| manifest.root_tree().to_string() == expected_root)
+            {
+                return Ok(None);
+            }
+            return Err(
+                "review the files to distribute from this edited skill in metadata.denju-include"
+                    .into(),
+            );
+        }
+    }
+    let snapshot = build_package_snapshot(&name, &entries).map_err(|e| e.to_string())?;
+    Ok(Some((name, snapshot)))
 }
 
 async fn create_local_fork(

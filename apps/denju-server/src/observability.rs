@@ -26,9 +26,6 @@ pub(crate) struct HttpMetrics {
     latency_micros_total: AtomicU64,
     latency_micros_max: AtomicU64,
     latency_buckets: [AtomicU64; LATENCY_BUCKETS_MS.len()],
-    sse_connections_total: AtomicU64,
-    active_sse_connections: AtomicU64,
-    sse_overflows_total: AtomicU64,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,9 +36,6 @@ pub(crate) struct HttpMetricsSnapshot {
     pub latency_micros_total: u64,
     pub latency_micros_max: u64,
     pub latency_buckets: Vec<LatencyBucket>,
-    pub sse_connections_total: u64,
-    pub active_sse_connections: u64,
-    pub sse_overflows_total: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -121,9 +115,6 @@ impl HttpMetrics {
             latency_micros_total: AtomicU64::new(0),
             latency_micros_max: AtomicU64::new(0),
             latency_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
-            sse_connections_total: AtomicU64::new(0),
-            active_sse_connections: AtomicU64::new(0),
-            sse_overflows_total: AtomicU64::new(0),
         }
     }
 
@@ -143,18 +134,6 @@ impl HttpMetrics {
         }
     }
 
-    pub(crate) fn start_sse(self: &Arc<Self>) -> SseConnectionGuard {
-        self.sse_connections_total.fetch_add(1, Ordering::Relaxed);
-        self.active_sse_connections.fetch_add(1, Ordering::Relaxed);
-        SseConnectionGuard {
-            metrics: self.clone(),
-        }
-    }
-
-    pub(crate) fn record_sse_overflow(&self) {
-        self.sse_overflows_total.fetch_add(1, Ordering::Relaxed);
-    }
-
     pub(crate) fn snapshot(&self) -> HttpMetricsSnapshot {
         HttpMetricsSnapshot {
             uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -170,22 +149,7 @@ impl HttpMetrics {
                     count: self.latency_buckets[index].load(Ordering::Relaxed),
                 })
                 .collect(),
-            sse_connections_total: self.sse_connections_total.load(Ordering::Relaxed),
-            active_sse_connections: self.active_sse_connections.load(Ordering::Relaxed),
-            sse_overflows_total: self.sse_overflows_total.load(Ordering::Relaxed),
         }
-    }
-}
-
-pub(crate) struct SseConnectionGuard {
-    metrics: Arc<HttpMetrics>,
-}
-
-impl Drop for SseConnectionGuard {
-    fn drop(&mut self) {
-        self.metrics
-            .active_sse_connections
-            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -194,20 +158,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metrics_are_bounded_and_sse_gauge_is_scoped() {
+    fn metrics_are_bounded() {
         let metrics = Arc::new(HttpMetrics::new());
         metrics.record_request(200, Duration::from_millis(12));
         metrics.record_request(503, Duration::from_millis(250));
-        metrics.record_sse_overflow();
         {
-            let _connection = metrics.start_sse();
             let snapshot = metrics.snapshot();
             assert_eq!(snapshot.requests_total, 2);
             assert_eq!(snapshot.responses_5xx_total, 1);
-            assert_eq!(snapshot.active_sse_connections, 1);
-            assert_eq!(snapshot.sse_overflows_total, 1);
             assert_eq!(snapshot.latency_buckets.len(), LATENCY_BUCKETS_MS.len());
         }
-        assert_eq!(metrics.snapshot().active_sse_connections, 0);
     }
 }

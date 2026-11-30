@@ -29,26 +29,15 @@ cargo xtask fuzz
 
 ## Automated hosted-registry deployment
 
-A tagged release always builds and publishes the multi-architecture `denju-server` image. Hosted Vercel deployment is optional: if no Vercel credentials are configured, the release workflow skips that deployment path so forks are not coupled to the upstream project.
+Tagged releases publish the multi-architecture self-host image, CLI binaries, and npm installer. The hosted registry has an independent deployment workflow.
 
-To make a fork deploy its registry from the exact release image, configure these GitHub Actions **secrets**:
+From a clean committed checkout, run `boatparty run registry-image`. The sandbox needs a Docker login with package-write access to `ghcr.io/amxv/denju-server`. The command builds the Linux production image, runs the isolated PostgreSQL and Garage smoke test, pushes the verified image, and prints the GitHub CLI command to deploy that digest. Run the printed command to request production promotion from the main branch.
 
-```text
-VERCEL_TOKEN
-VERCEL_ORG_ID
-VERCEL_PROJECT_ID
-DENJU_DATABASE_MIGRATION_URL
-```
+The workflow pulls the exact image by digest, runs its migration command, stages a Vercel production deployment, checks its readiness, and promotes it. It verifies that the public hostname points to the promoted deployment. Keep migrations compatible with the currently serving binary throughout the transition.
 
-Also configure this repository **variable** with the public HTTPS origin of that registry:
+For the upgrade from v0.3.8, first build the preparatory runtime with `boatparty run registry-image 227bd1f` and deploy its digest against schema 17. That runtime accepts later migrations whose descriptions begin with `compatible `. It has been exercised against schema 18. Keep that image digest as the application rollback target when applying the snapshot-retention migration. The original v0.3.8 image requires exactly schema 17.
 
-```text
-VERCEL_REGISTRY_ORIGIN=https://denju.example.com
-```
-
-`DENJU_DATABASE_MIGRATION_URL` is the privileged direct PostgreSQL owner connection used only by release automation. Do not add it to the long-lived Vercel runtime environment; the deployed server should continue using the restricted app, worker, and direct-session roles documented under [Self-host configuration](/docs/self-host/configuration).
-
-With those settings present, release automation publishes the exact tagged image, verifies it can be pulled anonymously, applies migrations with that image, deploys Vercel from a tiny `FROM <exact-tag>` context, confirms the public origin points at the newly created deployment, and only then publishes the GitHub/npm release.
+GitHub Actions needs the project-scoped registry `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and the migration-owner secret `DENJU_DATABASE_MIGRATION_URL`. Set the repository variable `VERCEL_REGISTRY_ORIGIN` to the public HTTPS origin. Only the migration process receives the owner connection. The docs deployment uses separate project credentials.
 
 ## Run the development registry
 
@@ -94,7 +83,7 @@ custom CLAUDE_CONFIG_DIR
 cargo xtask load
 ```
 
-The load harness is an explicit integration/performance command rather than part of ordinary CI. It exercises local CLI latency, registry latency, fanout, long-disconnected reconcile, multi-instance wakeups, SSE/listener loss, process death, scale-to-zero, object-store recovery, and query plans.
+The load harness is an explicit integration/performance command rather than part of ordinary CI. It exercises local CLI latency, registry latency, fanout, long-disconnected reconcile, generation visibility across instances, process death, scale-to-zero, object-store recovery, and query plans.
 
 ## Documentation
 

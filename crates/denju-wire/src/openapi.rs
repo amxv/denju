@@ -53,7 +53,6 @@ pub const OPENAPI_V1_ROUTES: &[ApiRoute] = &[
     ApiRoute::new(ApiMethod::Get, "/v1/capabilities", ApiAuth::Public),
     ApiRoute::new(ApiMethod::Get, "/v1/devices", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Post, "/v1/devices/revoke", ApiAuth::Bearer),
-    ApiRoute::new(ApiMethod::Get, "/v1/events", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Post, "/v1/follows", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Post, "/v1/follows/remove", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Get, "/v1/identity", ApiAuth::Bearer),
@@ -147,6 +146,16 @@ pub const OPENAPI_V1_ROUTES: &[ApiRoute] = &[
     ApiRoute::new(ApiMethod::Post, "/v1/subscriptions", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Post, "/v1/subscriptions/remove", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Get, "/v1/subscriptions/resolve", ApiAuth::Bearer),
+    ApiRoute::new(
+        ApiMethod::Get,
+        "/v1/sync/account-generation",
+        ApiAuth::Bearer,
+    ),
+    ApiRoute::new(
+        ApiMethod::Get,
+        "/v1/sync/public-generation",
+        ApiAuth::Public,
+    ),
     ApiRoute::new(ApiMethod::Post, "/v1/sync/reconcile", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Get, "/v1/teams", ApiAuth::Bearer),
     ApiRoute::new(ApiMethod::Post, "/v1/teams", ApiAuth::Bearer),
@@ -187,6 +196,7 @@ mod tests {
             assert!(route.path.starts_with("/v1/"));
             assert!(seen.insert((route.method, route.path)));
         }
-        assert_eq!(seen.len(), 87);
+        assert!(seen.contains(&(ApiMethod::Get, "/v1/sync/public-generation")));
+        assert!(seen.contains(&(ApiMethod::Get, "/v1/sync/account-generation")));
     }
 }

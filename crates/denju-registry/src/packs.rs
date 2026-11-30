@@ -18,7 +18,7 @@ use crate::{
     identity_support::SubscriptionSubject,
     internal_api_error,
     lifecycle::{generation_u64, next_generation},
-    outbox::enqueue_resource_wake,
+    outbox::record_resource_change,
     pack_drain::lock_and_catch_up_pack,
     pack_storage::{
         insert_pack_revision, load_owned_pack_for_update, load_pack_by_locator,
@@ -194,9 +194,8 @@ impl Registry {
             .collect::<Result<Vec<_>, _>>()?;
         let caught_up = lock_and_catch_up_pack(&mut tx, &mut pack, &extra_skill_ids).await?;
         if let Some(generation) = caught_up.last().copied() {
-            enqueue_resource_wake(&mut tx, pack.id, generation).await?;
+            record_resource_change(&mut tx, pack.id, generation).await?;
             tx.commit().await.map_err(internal_api_error)?;
-            let _ = self.drain_outbox(32).await;
             return Err(ApiError::new(
                 ApiErrorCode::GenerationConflict,
                 format!(
@@ -308,12 +307,9 @@ impl Registry {
         )
         .await?;
         if changed {
-            enqueue_resource_wake(&mut tx, pack.id, generation_u64(pack.generation)?).await?;
+            record_resource_change(&mut tx, pack.id, generation_u64(pack.generation)?).await?;
         }
         tx.commit().await.map_err(internal_api_error)?;
-        if changed {
-            let _ = self.drain_outbox(64).await;
-        }
         Ok(outcome)
     }
 
@@ -359,9 +355,8 @@ impl Registry {
         .await?;
         let caught_up = lock_and_catch_up_pack(&mut tx, &mut pack, &[]).await?;
         if let Some(generation) = caught_up.last().copied() {
-            enqueue_resource_wake(&mut tx, pack.id, generation).await?;
+            record_resource_change(&mut tx, pack.id, generation).await?;
             tx.commit().await.map_err(internal_api_error)?;
-            let _ = self.drain_outbox(32).await;
             return Err(ApiError::new(
                 ApiErrorCode::GenerationConflict,
                 format!(
@@ -426,12 +421,9 @@ impl Registry {
         )
         .await?;
         if changed {
-            enqueue_resource_wake(&mut tx, pack.id, generation_u64(pack.generation)?).await?;
+            record_resource_change(&mut tx, pack.id, generation_u64(pack.generation)?).await?;
         }
         tx.commit().await.map_err(internal_api_error)?;
-        if changed {
-            let _ = self.drain_outbox(64).await;
-        }
         Ok(outcome)
     }
 
@@ -646,7 +638,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 

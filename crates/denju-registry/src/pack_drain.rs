@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{
     Registry, internal_api_error,
     lifecycle::{generation_u64, next_generation},
-    outbox::enqueue_resource_wake,
+    outbox::record_resource_change,
     pack_storage::{PackRow, load_pack_revision_members},
 };
 
@@ -77,12 +77,9 @@ impl Registry {
         lock_skill_resource(&mut tx, event.skill_resource_id).await?;
         let advanced = advance_pack_event_in_tx(&mut tx, pack_id, event).await?;
         if let Some(generation) = advanced {
-            enqueue_resource_wake(&mut tx, pack_id, generation).await?;
+            record_resource_change(&mut tx, pack_id, generation).await?;
         }
         tx.commit().await.map_err(internal_api_error)?;
-        if advanced.is_some() {
-            let _ = self.drain_outbox(32).await;
-        }
         Ok(advanced.is_some())
     }
 }

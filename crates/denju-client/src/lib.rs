@@ -23,15 +23,14 @@ use denju_wire::{
     ShareMutationKind, ShareSkillRequest, ShareSkillResponse, SkillHistoryResponse, SkillProposal,
     SkillProposalDetail, SkillProposalList, SkillRevisionDetail, SnapshotDownload,
     StagedBlobUpload, SubscriptionCatalog, SubscriptionMutationRequest,
-    SubscriptionMutationResponse, SubscriptionTarget, SyncHint, SyncReconcileRequest,
-    SyncReconcileResponse, TeamCreateRequest, TeamDeleteRequest, TeamDeleteResponse, TeamDetail,
-    TeamInviteRequest, TeamInviteResponse, TeamInviteRevokeRequest, TeamJoinRequest,
-    TeamLeaveRequest, TeamLeaveResponse, TeamList, TeamMemberRemoveRequest, TeamMemberRoleRequest,
+    SubscriptionMutationResponse, SubscriptionTarget, SyncReconcileRequest, SyncReconcileResponse,
+    TeamCreateRequest, TeamDeleteRequest, TeamDeleteResponse, TeamDetail, TeamInviteRequest,
+    TeamInviteResponse, TeamInviteRevokeRequest, TeamJoinRequest, TeamLeaveRequest,
+    TeamLeaveResponse, TeamList, TeamMemberRemoveRequest, TeamMemberRoleRequest,
     TeamMutationResponse, TeamOwnerTransferAcceptRequest, TeamOwnerTransferRequest,
     TeamOwnerTransferResponse, TeamPackAssignmentMutationKind, TeamPackAssignmentRequest,
     TeamPackAssignmentResponse, TeamSettingsRequest, UnpublishSkillResponse, UsageResponse,
 };
-use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use thiserror::Error;
 use url::{Host, Url};
@@ -79,6 +78,15 @@ impl RegistryClient {
 
     pub async fn capabilities(&self) -> Result<RegistryCapabilities, ClientError> {
         self.get_json("v1/capabilities").await
+    }
+
+    pub async fn sync_generation(&self, personal: bool) -> Result<String, ClientError> {
+        if personal {
+            self.authenticated_get_json("v1/sync/account-generation")
+                .await
+        } else {
+            self.get_json("v1/sync/public-generation").await
+        }
     }
 
     pub async fn create_installation(
@@ -607,42 +615,6 @@ impl RegistryClient {
             .await
     }
 
-    pub async fn wait_for_sync_hint(&self) -> Result<SyncHint, ClientError> {
-        let response = self
-            .with_auth(self.http.get(self.endpoint("v1/events")?))?
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            return Err(decode_error_response(response).await);
-        }
-
-        let mut stream = response.bytes_stream();
-        let mut buffer = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            buffer.extend_from_slice(&chunk?);
-            while let Some((end, delimiter_len)) = find_sse_record_end(&buffer) {
-                let record = buffer[..end].to_vec();
-                buffer.drain(..end + delimiter_len);
-                let text = std::str::from_utf8(&record)
-                    .map_err(|error| ClientError::InvalidEventStream(error.to_string()))?;
-                let data = text
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("data:"))
-                    .map(str::trim_start)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if data.is_empty() {
-                    continue;
-                }
-                return serde_json::from_str(&data)
-                    .map_err(|error| ClientError::InvalidEventStream(error.to_string()));
-            }
-        }
-        Err(ClientError::Unavailable(
-            "registry event stream closed before a sync hint arrived".to_owned(),
-        ))
-    }
-
     pub async fn prepare_private_skill_import(
         &self,
         request: &PrivateSkillImportRequest,
@@ -879,33 +851,6 @@ async fn decode_empty_response(response: reqwest::Response) -> Result<(), Client
     }
 }
 
-async fn decode_error_response(response: reqwest::Response) -> ClientError {
-    let status = response.status();
-    if let Ok(api_error) = response.json::<ApiError>().await {
-        ClientError::Registry(api_error)
-    } else if status == StatusCode::SERVICE_UNAVAILABLE {
-        ClientError::Unavailable("registry is temporarily unavailable".to_owned())
-    } else {
-        ClientError::UnexpectedStatus(status)
-    }
-}
-
-fn find_sse_record_end(bytes: &[u8]) -> Option<(usize, usize)> {
-    let crlf = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|index| (index, 4));
-    let lf = bytes
-        .windows(2)
-        .position(|window| window == b"\n\n")
-        .map(|index| (index, 2));
-    match (crlf, lf) {
-        (Some(left), Some(right)) => Some(if left.0 <= right.0 { left } else { right }),
-        (Some(value), None) | (None, Some(value)) => Some(value),
-        (None, None) => None,
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error("invalid registry origin: {0}")]
@@ -924,6 +869,4 @@ pub enum ClientError {
     InvalidDownloadUrl(String),
     #[error("downloaded content failed verification: {0}")]
     ContentMismatch(String),
-    #[error("invalid registry event stream: {0}")]
-    InvalidEventStream(String),
 }

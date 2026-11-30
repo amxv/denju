@@ -402,3 +402,25 @@ CREATE TABLE anonymous_follows (
 PRAGMA user_version = 14;
 COMMIT;
 "#;
+
+pub(super) const MIGRATION_V15: &str = r#"
+BEGIN IMMEDIATE;
+CREATE TABLE fork_status_cache (
+    installation_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    heads_json TEXT NOT NULL,
+    PRIMARY KEY (installation_id, user_id)
+);
+CREATE TABLE registry_capabilities (
+    origin TEXT PRIMARY KEY,
+    fetched_at INTEGER NOT NULL,
+    payload TEXT NOT NULL
+);
+CREATE TABLE package_review (resource_id TEXT PRIMARY KEY);
+INSERT INTO package_review SELECT resource_id FROM owned_skills;
+ALTER TABLE local_revisions ADD COLUMN send_started INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE local_revisions ADD COLUMN local_draft INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version = 15;
+COMMIT;
+"#;

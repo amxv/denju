@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use denju_registry::{Registry, RegistryWake};
+use denju_registry::Registry;
 use denju_wire::{
     CreateInstallationRequest, SubscriptionMutationKind, SubscriptionMutationRequest,
     SyncKnownResource, SyncReconcileRequest, create_installation_request_hash,
@@ -15,7 +15,7 @@ use reqwest::blocking::Client as BlockingClient;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::{runtime::Runtime, time::timeout};
+use tokio::runtime::Runtime;
 use uuid::Uuid;
 
 mod bench;
@@ -66,12 +66,8 @@ struct LoadReport {
     object_store_concurrency: ObjectStoreConcurrencyReport,
     team_scale: TeamScaleReport,
     scale_to_zero_recovery_ms: u64,
-    cross_instance_wake_ms: u64,
-    listener_reconnected: bool,
     sigterm_exit_ms: u64,
     arbitrary_kill_restart_ms: u64,
-    sse_disconnect_observed: bool,
-    sse_reconnect_observed: bool,
     outbox_pending_after_recovery: u64,
     search_plan: String,
     outbox_plan: String,
@@ -181,17 +177,6 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
     eprintln!("load: team scale");
     let team_scale = runtime.block_on(team_scale::exercise_team_scale(&registry, root, 500))?;
 
-    eprintln!("load: SSE recycle/reconnect");
-    let (sse_disconnect_observed, sse_reconnect_observed) = exercise_sse_reconnect(
-        &runtime,
-        root,
-        &server_binary,
-        &blocking,
-        &registry,
-        &seeded,
-        &mut server_two,
-    )?;
-
     eprintln!("load: SIGTERM and arbitrary process death");
     let sigterm_started = Instant::now();
     eprintln!("load: scale-to-zero outbox recovery");
@@ -223,35 +208,6 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
         ));
     }
 
-    eprintln!("load: cross-instance PostgreSQL wake");
-    let _wake_server_two = ServerProcess::start(&server_binary, SERVER_TWO_PORT)?;
-    wait_ready(&blocking, SERVER_TWO_PORT)?;
-    let observer = runtime
-        .block_on(Registry::connect(registry_settings(SERVER_TWO_PORT)))
-        .map_err(|error| format!("connect wake observer: {error}"))?;
-    runtime.block_on(async { observer.ensure_wake_listener() });
-    let mut wake_receiver = observer.subscribe_wakes();
-    thread::sleep(Duration::from_millis(150));
-    insert_recovery_outbox_event(root)?;
-    let wake_started = Instant::now();
-    drain_outbox(&blocking, SERVER_ONE_PORT)?;
-    let wake = runtime
-        .block_on(async { timeout(Duration::from_secs(2), wake_receiver.recv()).await })
-        .map_err(|_| "cross-instance wake exceeded 2 seconds".to_owned())?
-        .map_err(|error| format!("cross-instance wake receive failed: {error}"))?;
-    if !matches!(wake, RegistryWake::ResyncAll) {
-        return Err("cross-instance recovery wake was not resync_all".to_owned());
-    }
-    let cross_instance_wake_ms = millis(wake_started.elapsed());
-
-    eprintln!("load: forced LISTEN reconnect");
-    let listener_reconnected = exercise_listener_reconnect(&runtime, root, &observer)?;
-    if !listener_reconnected {
-        return Err(
-            "PostgreSQL wake listener did not reconnect after forced disconnect".to_owned(),
-        );
-    }
-
     eprintln!("load: query plans and environment report");
     let search_plan = explain_search(root)?;
     let outbox_plan = explain_outbox(root)?;
@@ -274,12 +230,8 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
         object_store_concurrency,
         team_scale,
         scale_to_zero_recovery_ms,
-        cross_instance_wake_ms,
-        listener_reconnected,
         sigterm_exit_ms,
         arbitrary_kill_restart_ms,
-        sse_disconnect_observed,
-        sse_reconnect_observed,
         outbox_pending_after_recovery,
         search_plan,
         outbox_plan,
@@ -551,81 +503,6 @@ fn fixture_bearer(label: &str) -> String {
     format!("{:x}", Sha256::digest(label.as_bytes()))
 }
 
-fn exercise_sse_reconnect(
-    runtime: &Runtime,
-    root: &Path,
-    server_binary: &Path,
-    blocking: &BlockingClient,
-    registry: &Registry,
-    seeded: &[SeededPublicSkill],
-    server_two: &mut ServerProcess,
-) -> Result<(bool, bool), String> {
-    let bearer = "84f6b1bdc132e2f5a2e60a68530f8472f836713c246bb2cb4c065c2eec26570b";
-    runtime.block_on(create_installation(registry, bearer))?;
-    runtime.block_on(subscribe_one(registry, bearer, &seeded[0]))?;
-    let async_client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|error| error.to_string())?;
-
-    let mut first = runtime.block_on(async {
-        async_client
-            .get(format!("http://127.0.0.1:{SERVER_TWO_PORT}/v1/events"))
-            .bearer_auth(bearer)
-            .send()
-            .await
-            .map_err(|error| error.to_string())
-    })?;
-    if !first.status().is_success() {
-        return Err(format!("initial SSE returned {}", first.status()));
-    }
-    server_two.kill()?;
-    let disconnected = runtime.block_on(async {
-        timeout(Duration::from_secs(2), async {
-            loop {
-                match first.chunk().await {
-                    Ok(Some(_buffered_event)) => continue,
-                    Ok(None) | Err(_) => return true,
-                }
-            }
-        })
-        .await
-        .unwrap_or(false)
-    });
-
-    *server_two = ServerProcess::start(server_binary, SERVER_TWO_PORT)?;
-    wait_ready(blocking, SERVER_TWO_PORT)?;
-    let mut second = runtime.block_on(async {
-        async_client
-            .get(format!("http://127.0.0.1:{SERVER_TWO_PORT}/v1/events"))
-            .bearer_auth(bearer)
-            .send()
-            .await
-            .map_err(|error| error.to_string())
-    })?;
-    insert_recovery_outbox_event(root)?;
-    drain_outbox(blocking, SERVER_ONE_PORT)?;
-    let reconnected = runtime
-        .block_on(async {
-            timeout(Duration::from_secs(2), async {
-                loop {
-                    match second.chunk().await {
-                        Ok(Some(bytes)) => {
-                            if String::from_utf8_lossy(&bytes).contains("resync_all") {
-                                return Ok(true);
-                            }
-                        }
-                        Ok(None) => return Ok(false),
-                        Err(error) => return Err(error.to_string()),
-                    }
-                }
-            })
-            .await
-        })
-        .map_err(|_| "reconnected SSE did not receive a wake within 2 seconds".to_owned())??;
-    Ok((disconnected, reconnected))
-}
-
 async fn subscribe_one(
     registry: &Registry,
     bearer: &str,
@@ -697,42 +574,6 @@ fn pending_outbox(root: &Path) -> Result<u64, String> {
         .ok_or_else(|| "could not parse pending outbox count".to_owned())
 }
 
-fn exercise_listener_reconnect(
-    runtime: &Runtime,
-    root: &Path,
-    observer: &Registry,
-) -> Result<bool, String> {
-    let before = runtime
-        .block_on(observer.operational_metrics())
-        .map_err(|error| error.to_string())?;
-    let before_connections = before.process.wake_listener_connections_total;
-    let terminated = docker_psql(
-        root,
-        DATABASE,
-        "WITH candidates AS (SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND usename='denju_app' AND pid<>pg_backend_pid() AND query ILIKE 'LISTEN%denju_wake%') SELECT COUNT(*) FROM candidates WHERE pg_terminate_backend(pid);",
-    )?;
-    let terminated_count = terminated
-        .lines()
-        .find_map(|line| line.trim().parse::<u64>().ok())
-        .ok_or_else(|| "could not parse terminated LISTEN connection count".to_owned())?;
-    if terminated_count == 0 {
-        return Err("listener reconnect fixture did not terminate a LISTEN backend".to_owned());
-    }
-    let deadline = Instant::now() + Duration::from_secs(6);
-    while Instant::now() < deadline {
-        let snapshot = runtime
-            .block_on(observer.operational_metrics())
-            .map_err(|error| error.to_string())?;
-        if snapshot.process.wake_listener_connected
-            && snapshot.process.wake_listener_connections_total > before_connections
-        {
-            return Ok(true);
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    Ok(false)
-}
-
 fn explain_search(root: &Path) -> Result<String, String> {
     docker_psql(
         root,
@@ -770,21 +611,14 @@ fn enforce_targets(report: &LoadReport) -> Result<(), String> {
             report.cli_search_latency.p95_ms
         ));
     }
-    if report.cross_instance_wake_ms >= 2_000 {
-        return Err(format!(
-            "cross-instance wake target missed: {}ms",
-            report.cross_instance_wake_ms
-        ));
-    }
-    if !report.sse_disconnect_observed || !report.sse_reconnect_observed {
-        return Err("SSE disconnect/reconnect lifecycle was not fully observed".to_owned());
-    }
     Ok(())
 }
 
 fn write_report(root: &Path, report: &LoadReport) -> Result<(), String> {
     let json = serde_json::to_string_pretty(report).map_err(|error| error.to_string())?;
-    let path = root.join("tmp/gg/denju-rust-greenfield/phase17-load-report-latest.json");
+    let directory = root.join("tmp/gg");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = directory.join(format!("registry-load-{}.json", Uuid::now_v7()));
     fs::write(&path, format!("{json}\n")).map_err(|error| error.to_string())?;
     println!("load report: {}", path.display());
     Ok(())

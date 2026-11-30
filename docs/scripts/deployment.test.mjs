@@ -24,7 +24,7 @@ test('filtered GitHub pushes trigger deployment only for actual site inputs', ()
   assert.match(workflow, /vercel@latest deploy --prebuilt --prod/);
   assert.match(workflow, /working-directory: \./);
   assert.match(workflow, /prepare-prebuilt\.mjs/);
-  const release = readFileSync(path.join(repo, '.github/workflows/release.yml'), 'utf8');
+  const release = readFileSync(path.join(repo, '.github/workflows/registry-deploy.yml'), 'utf8');
   assert.match(release, /VERCEL_TOKEN: \$\{\{ secrets\.VERCEL_TOKEN \}\}/);
   assert.match(release, /VERCEL_PROJECT_ID: \$\{\{ secrets\.VERCEL_PROJECT_ID \}\}/);
 });

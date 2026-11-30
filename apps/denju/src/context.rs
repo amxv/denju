@@ -93,14 +93,29 @@ pub(crate) async fn installed_context(
     } else {
         RegistryClient::new(origin).map_err(client_error)?
     };
-    client.ready().await.map_err(client_error)?;
-    let capabilities = client.capabilities().await.map_err(client_error)?;
-    if capabilities.api_version != "v1" || !capabilities.object_store_required {
-        return Err(RuntimeError::new(
-            CliErrorCode::RegistryUnavailable,
-            "registry does not satisfy the Denju v1 capability contract",
-        ));
-    }
+    let now = now_unix_ms();
+    let cached = db
+        .cached_capabilities(installation.registry_origin.clone(), now - 86_400_000)
+        .await
+        .map_err(local_error)?;
+    let capabilities = match cached
+        .and_then(|s| serde_json::from_str::<denju_wire::RegistryCapabilities>(&s).ok())
+        .filter(|value| crate::setup::validate_capabilities(value).is_ok())
+    {
+        Some(value) => value,
+        None => {
+            let value = client.capabilities().await.map_err(client_error)?;
+            crate::setup::validate_capabilities(&value)?;
+            db.save_capabilities(
+                installation.registry_origin.clone(),
+                now,
+                serde_json::to_string(&value).map_err(local_error)?,
+            )
+            .await
+            .map_err(local_error)?;
+            value
+        }
+    };
     if authenticated
         && let Some(identity) = db.identity().await.map_err(local_error)?
         && identity.author_principal_id.is_none()

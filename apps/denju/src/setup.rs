@@ -347,8 +347,7 @@ pub async fn doctor() -> Result<DoctorOutcome, RuntimeError> {
         issues.push("background service is not running (test install-only mode)".to_owned());
     }
 
-    let client = checked_registry_client(&installation.registry_origin).await?;
-    client.ready().await.map_err(registry_error)?;
+    checked_registry_client(&installation.registry_origin).await?;
     Ok(DoctorOutcome {
         healthy: issues.is_empty(),
         registry: installation.registry_origin,
@@ -381,6 +380,12 @@ pub async fn daemon() -> Result<ExitCode, RuntimeError> {
     let mut full_hash_scans = 0_u64;
     let mut capture_errors = 0_u64;
     let mut remote_sync_errors = 0_u64;
+    let mut next_remote = Instant::now();
+    let mut retry_delay = Duration::ZERO;
+    let mut last_generation = None;
+    let mut full_refresh = Instant::now();
+    let mut inspect_subscriptions = true;
+    let mut needs_upload = false;
     loop {
         db.quick_check().await.map_err(local_error)?;
         recover_local_lifecycle(&paths, &db, &roots)
@@ -395,20 +400,68 @@ pub async fn daemon() -> Result<ExitCode, RuntimeError> {
         // authoritative fallback and also lets valid owned edits become durable local
         // revisions while the registry is temporarily unavailable.
         let scan_full_hash = force_full_hash;
+        if inspect_subscriptions || scan_full_hash {
+            match crate::forks::protect_subscription_edits(&paths, &db, &roots).await {
+                Ok((count, _)) => needs_upload |= count > 0,
+                Err(_) => capture_errors = capture_errors.saturating_add(1),
+            }
+            match crate::forks::protect_enforced_pack_edits(&paths, &db, &roots).await {
+                Ok(count) => needs_upload |= count > 0,
+                Err(_) => capture_errors = capture_errors.saturating_add(1),
+            }
+        }
+        inspect_subscriptions = false;
         full_hash_scans = full_hash_scans.saturating_add(u64::from(scan_full_hash));
         let capture_started = Instant::now();
-        if crate::workspace::capture_local_edits(&paths, &db, scan_full_hash)
-            .await
-            .is_err()
-        {
-            capture_errors = capture_errors.saturating_add(1);
-        }
+        let captured =
+            match crate::workspace::capture_local_edits(&paths, &db, scan_full_hash).await {
+                Ok((pass, _)) => pass.queued > 0,
+                Err(_) => {
+                    capture_errors = capture_errors.saturating_add(1);
+                    false
+                }
+            };
         let capture_duration_ms = duration_millis(capture_started.elapsed());
         // Remote synchronization is opportunistic background work. The daemon stays alive
         // through registry/network outages; the foreground `denju sync` path surfaces them.
         let remote_sync_started = Instant::now();
-        if crate::proposals::sync_once().await.is_err() {
-            remote_sync_errors = remote_sync_errors.saturating_add(1);
+        needs_upload |= captured;
+        if Instant::now() >= next_remote || (needs_upload && retry_delay.is_zero()) {
+            let result: Result<(), RuntimeError> = async {
+                let client = crate::context::authenticated_registry_client(&paths, &db).await?;
+                let personal = db
+                    .identity()
+                    .await
+                    .map_err(local_error)?
+                    .is_some_and(|i| i.session_backend.is_some());
+                let generation = client
+                    .sync_generation(personal)
+                    .await
+                    .map_err(registry_error)?;
+                if needs_upload
+                    || db.has_queued_upload().await.map_err(local_error)?
+                    || full_refresh <= Instant::now()
+                    || last_generation.as_ref() != Some(&(personal, generation.clone()))
+                {
+                    crate::proposals::sync_once().await?;
+                    last_generation = Some((personal, generation));
+                    full_refresh = Instant::now() + Duration::from_secs(86_400);
+                    needs_upload = false;
+                }
+                Ok(())
+            }
+            .await;
+            let delay = if result.is_err() {
+                remote_sync_errors = remote_sync_errors.saturating_add(1);
+                retry_delay =
+                    (retry_delay * 2).clamp(Duration::from_secs(30), Duration::from_secs(3600));
+                retry_delay
+            } else {
+                retry_delay = Duration::ZERO;
+                Duration::from_secs(900)
+            };
+            let jitter = Duration::from_secs(rand::random::<u64>() % (delay.as_secs() / 10 + 1));
+            next_remote = Instant::now() + delay + jitter;
         }
         let remote_sync_duration_ms = duration_millis(remote_sync_started.elapsed());
         iterations = iterations.saturating_add(1);
@@ -434,16 +487,8 @@ pub async fn daemon() -> Result<ExitCode, RuntimeError> {
         if let Some(native) = watcher.as_mut() {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
-                remote = crate::public::wait_for_remote_hint() => {
-                    if remote.is_err() {
-                        // Provider recycle, EOF, and network loss are normal for SSE. The next
-                        // loop performs an authoritative reconcile before reconnecting; a short
-                        // delay prevents an unavailable registry from becoming a busy loop.
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                    force_full_hash = false;
-                }
                 hint = native.changed() => {
+                    inspect_subscriptions = true;
                     // Collapse editor temp-file/write/rename bursts into one coherent scan.
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     force_full_hash = native.drain_full_scan_hint(hint);
@@ -458,12 +503,6 @@ pub async fn daemon() -> Result<ExitCode, RuntimeError> {
         } else {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
-                remote = crate::public::wait_for_remote_hint() => {
-                    if remote.is_err() {
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                    force_full_hash = false;
-                }
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {
                     polling_ticks = polling_ticks.wrapping_add(1);
                     force_full_hash = polling_ticks.is_multiple_of(30);
@@ -638,8 +677,7 @@ async fn reconcile_existing(
     db: &LocalDatabase,
     installation: InstallationRecord,
 ) -> Result<SetupOutcome, RuntimeError> {
-    let client = checked_registry_client(&installation.registry_origin).await?;
-    client.ready().await.map_err(registry_error)?;
+    checked_registry_client(&installation.registry_origin).await?;
     let backend =
         CredentialBackend::from_str(&installation.credential_backend).map_err(credential_error)?;
     CredentialManager::load(paths, backend).map_err(credential_error)?;
@@ -698,7 +736,9 @@ async fn checked_registry_client(origin: &str) -> Result<RegistryClient, Runtime
     Ok(client)
 }
 
-fn validate_capabilities(capabilities: &RegistryCapabilities) -> Result<(), RuntimeError> {
+pub(crate) fn validate_capabilities(
+    capabilities: &RegistryCapabilities,
+) -> Result<(), RuntimeError> {
     if capabilities.api_version != "v1" || !capabilities.object_store_required {
         return Err(RuntimeError::new(
             CliErrorCode::RegistryUnavailable,

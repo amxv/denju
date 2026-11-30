@@ -12,7 +12,7 @@ Root `AGENTS.md` applies. This package is process wiring for the public `denju` 
 - domain invariants (`denju-core`)
 - reconciliation decisions (`denju-sync`)
 - SQLite/filesystem/service implementations (`denju-local`)
-- HTTP/SSE/S3 protocol execution (`denju-client`)
+- HTTP/S3 protocol execution (`denju-client`)
 
 Command handlers should delegate quickly into owned crate APIs. Do not turn this binary into a product-logic module.
 

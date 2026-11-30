@@ -1,0 +1,56 @@
+name: Deploy registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: Verified GHCR server image digest (sha256 followed by 64 hex digits)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: Production
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Deploy verified image
+        env:
+          IMAGE_DIGEST: ${{ inputs.digest }}
+          IMAGE_OWNER: ${{ github.repository_owner }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_REGISTRY_ORIGIN: ${{ vars.VERCEL_REGISTRY_ORIGIN }}
+          DENJU_DATABASE_MIGRATION_URL: ${{ secrets.DENJU_DATABASE_MIGRATION_URL }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/${IMAGE_OWNER,,}/denju-server@$IMAGE_DIGEST"
+          docker pull "$image"
+          docker run --rm -e DENJU_DATABASE_MIGRATION_URL "$image" migrate
+          context="$(mktemp -d)"
+          mkdir -p "$context/.vercel"
+          cp deploy/vercel.registry.json "$context/vercel.json"
+          printf 'FROM %s\n' "$image" > "$context/Dockerfile"
+          jq -n --arg org "$VERCEL_ORG_ID" --arg project "$VERCEL_PROJECT_ID" '{orgId:$org,projectId:$project}' > "$context/.vercel/project.json"
+          vc=(npx --yes vercel@65.1.0)
+          url="$("${vc[@]}" deploy "$context" --prod --skip-domain --yes --scope "$VERCEL_ORG_ID" --json | jq -er '.deployment.url')"
+          cd "$context"
+          "${vc[@]}" curl /health/ready --deployment "$url" --scope "$VERCEL_ORG_ID" -- --fail --silent --show-error
+          "${vc[@]}" promote "$url" --yes --scope "$VERCEL_ORG_ID"
+          expected="$("${vc[@]}" inspect "$url" --json --scope "$VERCEL_ORG_ID" | jq -er '.id')"
+          live="$("${vc[@]}" inspect "$VERCEL_REGISTRY_ORIGIN" --json --scope "$VERCEL_ORG_ID" | jq -er '.id')"
+          test "$expected" = "$live"
+          curl --fail --silent --show-error --retry 4 "${VERCEL_REGISTRY_ORIGIN%/}/health/ready"

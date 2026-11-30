@@ -4,12 +4,12 @@ use std::{
 };
 
 use denju_core::{
-    BlobId, OperationId, OwnedSkillEntry, build_deterministic_skill_snapshot,
-    rewrite_skill_document_name, skill_document_declared_name,
+    BlobId, OperationId, OwnedSkillEntry, build_package_snapshot, rewrite_skill_document_name,
+    skill_document_declared_name,
 };
 use denju_local::{
     ManagedSkillRecord, RegistryRenameState, WorkspaceStatus, apply_registry_rename,
-    read_skill_source,
+    read_declared_package,
 };
 use denju_wire::{
     CliErrorCode, DeleteSkillResponse, DeprecateSkillRequest, DeprecateSkillResponse,
@@ -38,7 +38,7 @@ pub async fn rename(locator: &str, new_name: &str) -> Result<RenameSkillResponse
     let old = owned_record(&initial.db, locator).await?;
     let canonical = initial.paths.skills.join(&old.owner).join(&old.skill_name);
     let working_generation = std::fs::canonicalize(&canonical).map_err(local_error)?;
-    let entries = read_skill_source(&working_generation).map_err(local_error)?;
+    let entries = read_declared_package(&working_generation).map_err(local_error)?;
     let declared = entries
         .iter()
         .find_map(|entry| match entry {
@@ -444,7 +444,7 @@ async fn prepare_pending_rename_content(
         })?;
     *skill_md = rewrite_skill_document_name(new_name, skill_md, &old.skill_name)
         .map_err(|error| RuntimeError::new(CliErrorCode::ContentVerification, error.to_string()))?;
-    let snapshot = build_deterministic_skill_snapshot(&old.skill_name, &prepared_entries)
+    let snapshot = build_package_snapshot(&old.skill_name, &prepared_entries)
         .map_err(|error| RuntimeError::new(CliErrorCode::ContentVerification, error.to_string()))?;
     let manifest = PublicSkillManifest::from_core(snapshot.manifest());
     let operation_id = new_operation_id()?;

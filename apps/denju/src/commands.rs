@@ -138,6 +138,9 @@ pub(crate) enum Command {
     },
     /// Import an unmanaged local skill into your private Denju workspace.
     Import {
+        /// Inspect selected and omitted files locally before importing.
+        #[arg(long)]
+        dry_run: bool,
         /// Path to a skill directory containing SKILL.md.
         #[arg(value_name = "PATH")]
         path: PathBuf,

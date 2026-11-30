@@ -337,43 +337,6 @@
         "x-denju-wire-contract": "denju-wire"
       }
     },
-    "/v1/events": {
-      "get": {
-        "operationId": "get_v1_events",
-        "responses": {
-          "2XX": {
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Authenticated server-sent sync hints and keepalives."
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Versioned Denju API error."
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "GET /v1/events",
-        "tags": [
-          "events"
-        ],
-        "x-denju-wire-contract": "denju-wire"
-      }
-    },
     "/v1/follows": {
       "post": {
         "operationId": "post_v1_follows",
@@ -2590,6 +2553,62 @@
         "summary": "GET /v1/subscriptions/resolve",
         "tags": [
           "subscriptions"
+        ],
+        "x-denju-wire-contract": "denju-wire"
+      }
+    },
+    "/v1/sync/account-generation": {
+      "get": {
+        "operationId": "get_v1_sync_account_generation",
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and JSON body shape are defined by the shared denju-wire DTO contract."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Versioned Denju API error."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "GET /v1/sync/account-generation",
+        "tags": [
+          "sync"
+        ],
+        "x-denju-wire-contract": "denju-wire"
+      }
+    },
+    "/v1/sync/public-generation": {
+      "get": {
+        "operationId": "get_v1_sync_public_generation",
+        "responses": {
+          "2XX": {
+            "description": "Successful response. Exact status and JSON body shape are defined by the shared denju-wire DTO contract."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Versioned Denju API error."
+          }
+        },
+        "security": [],
+        "summary": "GET /v1/sync/public-generation",
+        "tags": [
+          "sync"
         ],
         "x-denju-wire-contract": "denju-wire"
       }

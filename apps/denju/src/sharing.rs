@@ -15,6 +15,9 @@ pub(crate) async fn mutate(
     recipient: &str,
     kind: ShareMutationKind,
 ) -> Result<ShareSkillResponse, RuntimeError> {
+    if kind == ShareMutationKind::Share {
+        crate::public::sync_once().await?;
+    }
     let context = installed_context(true).await?;
     let owned = context
         .db

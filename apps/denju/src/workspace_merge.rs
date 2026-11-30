@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use denju_core::{
     AuthorPrincipalId, OperationId, ResourceId, Revision, RevisionId, SkillMergeResult,
-    build_deterministic_skill_snapshot, merge_skill_entries, validate_skill_snapshot,
+    build_package_snapshot, merge_skill_entries, validate_skill_snapshot,
 };
 use denju_local::{
     DesiredSkillMaterialization, LocalRevisionRecord, OwnedSkillRecord, materialize_skill_snapshot,
@@ -224,8 +224,7 @@ async fn commit_merge_entries(
         .iter()
         .map(|value| RevisionId::from_str(value).map_err(local_error))
         .collect::<Result<Vec<_>, _>>()?;
-    let snapshot =
-        build_deterministic_skill_snapshot(&remote.name, &entries).map_err(local_error)?;
+    let snapshot = build_package_snapshot(&remote.name, &entries).map_err(local_error)?;
     let revision = Revision::new(snapshot.manifest().root_tree(), parents, author, operation)
         .map_err(local_error)?;
     store_workspace_entries(&context.paths, &entries).map_err(local_error)?;

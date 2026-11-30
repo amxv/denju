@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use denju_core::{
     AuthorPrincipalId, BlobId, OperationId, ResourceId, ResourceLocator, Revision, RevisionId,
-    build_deterministic_skill_snapshot, parse_skill_document, rewrite_skill_document_name,
+    build_package_snapshot, parse_skill_document, rewrite_skill_document_name,
     validate_declared_skill_manifest, validate_skill_name, validate_skill_snapshot,
 };
 use denju_wire::{
@@ -23,7 +23,7 @@ use crate::{
     },
     internal_api_error,
     lifecycle_hash::validate_lifecycle_hash,
-    release::enqueue_resource_wake,
+    release::record_resource_change,
     rename_content::{PreparedRenameExpectation, consume_prepared_rename_operation},
     team_access::authorize_resource_publish,
 };
@@ -248,7 +248,7 @@ impl Registry {
             .ok_or_else(|| ApiError::new(ApiErrorCode::Internal, "stored skill has no SKILL.md"))?;
         *skill_md = rewrite_skill_document_name(&source.name, skill_md, &request.new_name)
             .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
-        let new_snapshot = build_deterministic_skill_snapshot(&request.new_name, &entries)
+        let new_snapshot = build_package_snapshot(&request.new_name, &entries)
             .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
         let new_manifest = new_snapshot.manifest().clone();
         let new_manifest_wire = PublicSkillManifest::from_core(&new_manifest);
@@ -278,7 +278,6 @@ impl Registry {
             .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
         let revision_id = revision.id();
         let snapshot_sha = BlobId::hash(new_snapshot.bytes());
-        let snapshot_key = format!("snapshots/sha256/{snapshot_sha}.tar.zst");
 
         for entry in &entries {
             if let denju_core::OwnedSkillEntry::File { bytes, .. } = entry {
@@ -289,8 +288,8 @@ impl Registry {
                     .map_err(|error| ApiError::new(ApiErrorCode::Unavailable, error.to_string()))?;
             }
         }
-        self.objects
-            .put(&snapshot_key, new_snapshot.bytes())
+        let snapshot_key = self
+            .store_snapshot(new_snapshot.bytes())
             .await
             .map_err(|error| ApiError::new(ApiErrorCode::Unavailable, error.to_string()))?;
 
@@ -461,12 +460,11 @@ impl Registry {
             )
             .await?;
         }
-        enqueue_resource_wake(&mut tx, resource_id.as_uuid(), generation).await?;
+        record_resource_change(&mut tx, resource_id.as_uuid(), generation).await?;
         tx.commit().await.map_err(internal_api_error)?;
         for key in staging_keys {
             let _ = self.objects.delete(&key).await;
         }
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 
@@ -532,9 +530,8 @@ impl Registry {
             &outcome,
         )
         .await?;
-        enqueue_resource_wake(&mut tx, resource_id.as_uuid(), generation).await?;
+        record_resource_change(&mut tx, resource_id.as_uuid(), generation).await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 
@@ -607,9 +604,8 @@ impl Registry {
             &outcome,
         )
         .await?;
-        enqueue_resource_wake(&mut tx, resource_id.as_uuid(), generation).await?;
+        record_resource_change(&mut tx, resource_id.as_uuid(), generation).await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 
@@ -722,9 +718,8 @@ impl Registry {
             &outcome,
         )
         .await?;
-        enqueue_resource_wake(&mut tx, resource_id.as_uuid(), generation).await?;
+        record_resource_change(&mut tx, resource_id.as_uuid(), generation).await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 
@@ -766,7 +761,7 @@ impl Registry {
                 .await
                 .map_err(internal_api_error)?;
             let generation = generation_u64(next)?;
-            enqueue_resource_wake(tx, resource_id, generation).await?;
+            record_resource_change(tx, resource_id, generation).await?;
             wakes.push((resource_id, generation));
         }
         Ok(wakes)

@@ -17,7 +17,7 @@ use crate::{
     identity_support::invalid_credentials,
     internal_api_error,
     lifecycle::{generation_u64, next_generation},
-    outbox::enqueue_resource_wake,
+    outbox::record_resource_change,
     team_access::authorize_resource_publish,
 };
 
@@ -363,7 +363,7 @@ impl Registry {
             .execute(&mut *tx)
             .await
             .map_err(internal_api_error)?;
-        enqueue_resource_wake(&mut tx, resource_id, generation_u64(next)?).await?;
+        record_resource_change(&mut tx, resource_id, generation_u64(next)?).await?;
         let outcome = ResourceTopicsResponse {
             resource_id: resource_id.to_string(),
             locator: format!("@{owner}/{name}"),
@@ -380,10 +380,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::Resource {
-            resource_id,
-            generation: outcome.generation,
-        });
         Ok(outcome)
     }
 

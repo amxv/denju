@@ -25,7 +25,6 @@ Denju separates database authority by job:
 ```text
 DENJU_DATABASE_URL
 DENJU_DATABASE_WORKER_URL
-DENJU_DATABASE_DIRECT_URL
 DENJU_DATABASE_MIGRATION_URL
 ```
 
@@ -37,9 +36,7 @@ DENJU_DATABASE_MIGRATION_URL
 
 `DENJU_DATABASE_WORKER_URL` is used by durable recovery/background work and should authenticate as the restricted `denju_worker` role.
 
-### Session SQL
 
-`DENJU_DATABASE_DIRECT_URL` is the session-capable `denju_app` connection used for PostgreSQL `LISTEN/NOTIFY` wakeups. If your managed PostgreSQL provider offers transaction-pooled and direct/session endpoints, use the direct endpoint here.
 
 ### Migration authority
 

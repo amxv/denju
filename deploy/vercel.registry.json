@@ -2,6 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "container",
   "fluid": true,
+  "git": { "deploymentEnabled": false },
   "regions": ["sin1"],
   "crons": [
     {

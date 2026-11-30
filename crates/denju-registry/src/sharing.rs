@@ -167,7 +167,7 @@ impl Registry {
         .execute(&mut *tx)
         .await
         .map_err(internal_api_error)?;
-        crate::release::enqueue_resource_wake(
+        crate::release::record_resource_change(
             &mut tx,
             resource_id.as_uuid(),
             u64::try_from(resource.3)
@@ -175,7 +175,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 }

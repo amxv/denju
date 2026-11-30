@@ -18,7 +18,7 @@ use crate::{
     ingest_storage::enforce_namespace_quota,
     internal_api_error,
     lifecycle::{generation_u64, next_generation},
-    outbox::enqueue_resource_wake,
+    outbox::record_resource_change,
     team_access::{authorize_resource_publish, ensure_private_workspace_for_user},
 };
 
@@ -592,7 +592,7 @@ impl Registry {
         )
         .await?;
         if !target_authority.is_team {
-            enqueue_resource_wake(
+            record_resource_change(
                 &mut tx,
                 row.target_resource_id,
                 generation_u64(target_resource_next)?,
@@ -600,9 +600,6 @@ impl Registry {
             .await?;
         }
         tx.commit().await.map_err(internal_api_error)?;
-        if !target_authority.is_team {
-            let _ = self.drain_outbox(64).await;
-        }
         Ok(outcome)
     }
 }

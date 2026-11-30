@@ -1,19 +1,18 @@
 use denju_wire::{ApiError, ApiErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{Registry, RegistryWake, internal_api_error, realtime::wake_as_sync_hint};
+use crate::{Registry, internal_api_error};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct ResourceWakePayload {
+struct ResourceEvent {
     resource_id: String,
     generation: u64,
 }
 
 #[derive(Debug, Serialize)]
-struct SkillReleaseWakePayload<'a> {
+struct SkillReleaseEvent<'a> {
     resource_id: String,
     generation: u64,
     release_version: u64,
@@ -25,93 +24,53 @@ impl Registry {
         crate::observability::record_outbox_drain();
         let limit = i64::from(limit.clamp(1, 256));
         let mut tx = self.begin_worker_tx().await?;
-        let rows = sqlx::query(
-            "SELECT event_id,event_kind,payload_json FROM outbox_events WHERE dispatched_at IS NULL \
-             ORDER BY event_id FOR UPDATE SKIP LOCKED LIMIT $1",
-        )
-        .bind(limit)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(internal_api_error)?;
-        let count = rows.len();
-        for row in rows {
-            let id: i64 = row.get(0);
-            let kind: String = row.get(1);
-            let payload: Value = row.get(2);
-            let wake = match kind.as_str() {
-                "resource_dirty" => {
-                    let payload: ResourceWakePayload =
-                        serde_json::from_value(payload).map_err(|error| {
-                            ApiError::new(ApiErrorCode::Internal, error.to_string())
-                        })?;
-                    RegistryWake::Resource {
-                        resource_id: Uuid::parse_str(&payload.resource_id).map_err(|error| {
-                            ApiError::new(ApiErrorCode::Internal, error.to_string())
-                        })?,
-                        generation: payload.generation,
-                    }
-                }
-                _ => RegistryWake::ResyncAll,
-            };
-            let notification = serde_json::to_string(&wake_as_sync_hint(&wake))
-                .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
-            // NOTIFY is transactional here: other instances observe it only if the outbox
-            // dispatch commit succeeds. The LISTEN side uses a direct session connection.
-            sqlx::query("SELECT pg_notify('denju_wake',$1)")
-                .bind(notification)
-                .execute(&mut *tx)
-                .await
-                .map_err(internal_api_error)?;
-            let _ = self.wake_tx.send(wake);
-            sqlx::query("UPDATE outbox_events SET dispatched_at=now() WHERE event_id=$1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await
-                .map_err(internal_api_error)?;
-        }
+        let count = sqlx::query("WITH batch AS (
+            SELECT event_id FROM outbox_events WHERE dispatched_at IS NULL ORDER BY event_id LIMIT $1 FOR UPDATE SKIP LOCKED
+        ) UPDATE outbox_events o SET dispatched_at=now() FROM batch WHERE o.event_id=batch.event_id")
+            .bind(limit).execute(&mut *tx).await.map_err(internal_api_error)?.rows_affected() as usize;
         tx.commit().await.map_err(internal_api_error)?;
         crate::observability::record_outbox_dispatched(count);
         Ok(count)
     }
 }
 
-pub(crate) async fn enqueue_resource_wake(
+pub(crate) async fn record_resource_change(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resource_id: Uuid,
     generation: u64,
 ) -> Result<(), ApiError> {
-    enqueue_resource_wake_with_event(tx, resource_id, generation, "resource_changed").await
+    record_named_resource_event(tx, resource_id, generation, "resource_changed").await
 }
 
-pub(crate) async fn enqueue_resource_wake_with_event(
+pub(crate) async fn record_named_resource_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resource_id: Uuid,
     generation: u64,
     authority_event_kind: &str,
 ) -> Result<(), ApiError> {
-    let payload = serde_json::to_value(ResourceWakePayload {
+    let payload = serde_json::to_value(ResourceEvent {
         resource_id: resource_id.to_string(),
         generation,
     })
     .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
-    enqueue_wake_payload(tx, resource_id, generation, authority_event_kind, payload).await
+    record_authority_event(tx, resource_id, generation, authority_event_kind, payload).await
 }
 
-pub(crate) async fn enqueue_skill_release_wake(
+pub(crate) async fn record_skill_release(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resource_id: Uuid,
     generation: u64,
     release_version: u64,
     revision_id: &str,
 ) -> Result<(), ApiError> {
-    let payload = serde_json::to_value(SkillReleaseWakePayload {
+    let payload = serde_json::to_value(SkillReleaseEvent {
         resource_id: resource_id.to_string(),
         generation,
         release_version,
         revision_id,
     })
     .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
-    enqueue_wake_payload(
+    record_authority_event(
         tx,
         resource_id,
         generation,
@@ -121,16 +80,16 @@ pub(crate) async fn enqueue_skill_release_wake(
     .await
 }
 
-async fn enqueue_wake_payload(
+async fn record_authority_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resource_id: Uuid,
     generation: u64,
     authority_event_kind: &str,
     payload: Value,
 ) -> Result<(), ApiError> {
-    let event_id = sqlx::query_scalar::<_, i64>(
+    sqlx::query(
         "INSERT INTO authority_events (event_kind,resource_id,resource_generation,payload_json) \
-         VALUES ($1,$2,$3,$4) RETURNING id",
+         VALUES ($1,$2,$3,$4)",
     )
     .bind(authority_event_kind)
     .bind(resource_id)
@@ -140,12 +99,8 @@ async fn enqueue_wake_payload(
         })?,
     )
     .bind(payload.clone())
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
     .map_err(internal_api_error)?;
-    sqlx::query(
-        "INSERT INTO outbox_events (event_id,event_kind,payload_json) VALUES ($1,'resource_dirty',$2)",
-    )
-    .bind(event_id).bind(payload).execute(&mut **tx).await.map_err(internal_api_error)?;
     Ok(())
 }

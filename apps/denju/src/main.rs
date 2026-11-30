@@ -327,15 +327,31 @@ async fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
                 payload: ResultPayload::Report { outcome },
                 exit: ExitCode::SUCCESS,
             }),
-        Some(Command::Import { path, to }) => {
-            owned::import(&path, to.as_deref())
-                .await
-                .map(|outcome| CommandOutput {
-                    text: format!("Imported {} as {}", outcome.locator, outcome.harness_name),
-                    payload: ResultPayload::Import { outcome },
-                    exit: ExitCode::SUCCESS,
-                })
-        }
+        Some(Command::Import {
+            path,
+            dry_run: true,
+            ..
+        }) => owned::inspect(&path).map(|outcome| CommandOutput {
+            text: outcome.render(),
+            payload: ResultPayload::ImportPreview { outcome },
+            exit: ExitCode::SUCCESS,
+        }),
+        Some(Command::Import {
+            path,
+            to,
+            dry_run: false,
+        }) => owned::import(&path, to.as_deref())
+            .await
+            .map(|outcome| CommandOutput {
+                text: format!(
+                    "Imported {} as {}. Original directory saved at {}",
+                    outcome.locator,
+                    outcome.harness_name,
+                    outcome.source_backup.display()
+                ),
+                payload: ResultPayload::Import { outcome },
+                exit: ExitCode::SUCCESS,
+            }),
         Some(Command::Publish {
             locator,
             public,

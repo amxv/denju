@@ -55,6 +55,50 @@ pub(crate) fn owned_entries_from_manifest(
         .collect()
 }
 
+pub(crate) async fn proven_blob_keys(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    namespace: Uuid,
+    expected: &BTreeMap<BlobId, u64>,
+    staged: &BTreeMap<BlobId, (u64, String)>,
+) -> Result<BTreeMap<BlobId, String>, ApiError> {
+    let required: Vec<Vec<u8>> = expected
+        .keys()
+        .filter(|id| !staged.contains_key(id))
+        .map(|id| id.as_bytes().to_vec())
+        .collect();
+    let mut keys = BTreeMap::new();
+    if required.is_empty() {
+        return Ok(keys);
+    }
+    let rows = sqlx::query_as::<_, (Vec<u8>, i64, String)>(
+        "SELECT cb.blob_id,cb.size_bytes,cb.object_key FROM namespace_blob_reachability nbr \
+         JOIN canonical_blobs cb ON cb.blob_id=nbr.blob_id \
+         WHERE nbr.namespace_id=$1 AND nbr.blob_id=ANY($2::bytea[])",
+    )
+    .bind(namespace)
+    .bind(&required)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal_api_error)?;
+    for (bytes, size, key) in rows {
+        let id = BlobId::from_bytes(decode_32(&bytes, "canonical blob ID")?);
+        if u64::try_from(size).ok().as_ref() != expected.get(&id) {
+            return Err(ApiError::new(
+                ApiErrorCode::Internal,
+                "canonical object size is invalid",
+            ));
+        }
+        keys.insert(id, key);
+    }
+    if keys.len() != required.len() {
+        return Err(ApiError::new(
+            ApiErrorCode::InvalidRequest,
+            "required object proof is missing; rerun prepare",
+        ));
+    }
+    Ok(keys)
+}
+
 pub(crate) fn verify_blob(blob: BlobId, expected_size: u64, bytes: &[u8]) -> Result<(), ApiError> {
     if u64::try_from(bytes.len()).ok() != Some(expected_size) || BlobId::hash(bytes) != blob {
         return Err(ApiError::new(
@@ -79,25 +123,24 @@ pub(crate) async fn enforce_namespace_quota(
     .fetch_one(&mut **tx)
     .await
     .map_err(internal_api_error)?;
-    let mut additional = 0_u64;
-    for (blob, size) in blobs {
-        let exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM namespace_blob_reachability WHERE namespace_id=$1 AND blob_id=$2)",
-        )
-        .bind(namespace_id)
-        .bind(blob.as_bytes().as_slice())
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(internal_api_error)?;
-        if !exists {
-            additional = additional.checked_add(*size).ok_or_else(|| {
-                ApiError::new(
-                    ApiErrorCode::QuotaExceeded,
-                    "namespace logical usage overflow",
-                )
-            })?;
-        }
-    }
+    let ids = blobs
+        .keys()
+        .map(|id| id.as_bytes().to_vec())
+        .collect::<Vec<_>>();
+    let proven = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT blob_id FROM namespace_blob_reachability WHERE namespace_id=$1 AND blob_id=ANY($2::bytea[])"
+    ).bind(namespace_id).bind(ids).fetch_all(&mut **tx).await.map_err(internal_api_error)?
+        .into_iter().collect::<std::collections::BTreeSet<_>>();
+    let additional = blobs
+        .iter()
+        .filter(|(id, _)| !proven.contains(id.as_bytes().as_slice()))
+        .try_fold(0u64, |sum, (_, size)| sum.checked_add(*size))
+        .ok_or_else(|| {
+            ApiError::new(
+                ApiErrorCode::QuotaExceeded,
+                "namespace logical usage overflow",
+            )
+        })?;
     let current = u64::try_from(current)
         .map_err(|_| ApiError::new(ApiErrorCode::Internal, "namespace logical usage is invalid"))?;
     let projected = current.checked_add(additional).ok_or_else(|| {
@@ -122,25 +165,34 @@ pub(crate) async fn persist_canonical_blobs(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     blobs: &BTreeMap<BlobId, u64>,
 ) -> Result<(), ApiError> {
-    for (blob, size) in blobs {
-        let size = i64::try_from(*size).map_err(|_| {
-            ApiError::new(ApiErrorCode::Internal, "blob size exceeds database range")
-        })?;
-        let key = canonical_blob_key(*blob);
-        let consistent =
-            sqlx::query_scalar::<_, bool>("SELECT denju_persist_canonical_blob($1,$2,$3)")
-                .bind(blob.as_bytes().as_slice())
-                .bind(size)
-                .bind(&key)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(internal_api_error)?;
-        if !consistent {
-            return Err(ApiError::new(
-                ApiErrorCode::Internal,
-                "canonical blob metadata conflicts with its content identity",
-            ));
-        }
+    let ids = blobs
+        .keys()
+        .map(|id| id.as_bytes().to_vec())
+        .collect::<Vec<_>>();
+    let sizes = blobs
+        .values()
+        .map(|size| i64::try_from(*size))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ApiError::new(ApiErrorCode::Internal, "blob size exceeds database range"))?;
+    let keys = blobs
+        .keys()
+        .map(|id| canonical_blob_key(*id))
+        .collect::<Vec<_>>();
+    let consistent = sqlx::query_scalar::<_, bool>(
+        "SELECT COALESCE(bool_and(denju_persist_canonical_blob(id,size,key)),true)
+         FROM unnest($1::bytea[],$2::bigint[],$3::text[]) AS b(id,size,key)",
+    )
+    .bind(ids)
+    .bind(sizes)
+    .bind(keys)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal_api_error)?;
+    if !consistent {
+        return Err(ApiError::new(
+            ApiErrorCode::Internal,
+            "canonical blob metadata conflicts with its content identity",
+        ));
     }
     Ok(())
 }
@@ -149,70 +201,51 @@ pub(crate) async fn persist_trees(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     trees: &[SkillManifestTree],
 ) -> Result<(), ApiError> {
-    for tree in trees {
-        sqlx::query("INSERT INTO merkle_trees (tree_id) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(tree.id().as_bytes().as_slice())
-            .execute(&mut **tx)
-            .await
-            .map_err(internal_api_error)?;
-    }
+    let ids = trees
+        .iter()
+        .map(|tree| tree.id().as_bytes().to_vec())
+        .collect::<Vec<_>>();
+    sqlx::query(
+        "INSERT INTO merkle_trees (tree_id) SELECT unnest($1::bytea[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(&ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal_api_error)?;
+    let mut rows = Vec::new();
     for tree in trees {
         for entry in tree.entries() {
-            match entry.kind() {
-                TreeEntryKind::File { blob, executable } => {
-                    let consistent = sqlx::query_scalar::<_, bool>(
-                        "SELECT denju_persist_tree_entry($1,$2,'file',$3,NULL,$4,NULL)",
-                    )
-                    .bind(tree.id().as_bytes().as_slice())
-                    .bind(entry.name())
-                    .bind(blob.as_bytes().as_slice())
-                    .bind(*executable)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(internal_api_error)?;
-                    if !consistent {
-                        return Err(ApiError::new(
-                            ApiErrorCode::Internal,
-                            "stored Merkle tree entry conflicts with its semantic tree identity",
-                        ));
-                    }
-                }
-                TreeEntryKind::Directory { tree: child } => {
-                    let consistent = sqlx::query_scalar::<_, bool>(
-                        "SELECT denju_persist_tree_entry($1,$2,'directory',NULL,$3,NULL,NULL)",
-                    )
-                    .bind(tree.id().as_bytes().as_slice())
-                    .bind(entry.name())
-                    .bind(child.as_bytes().as_slice())
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(internal_api_error)?;
-                    if !consistent {
-                        return Err(ApiError::new(
-                            ApiErrorCode::Internal,
-                            "stored Merkle tree entry conflicts with its semantic tree identity",
-                        ));
-                    }
+            let (kind, blob, child, executable, target) = match entry.kind() {
+                TreeEntryKind::File { blob, executable } => (
+                    "file",
+                    Some(blob.to_string()),
+                    None,
+                    Some(*executable),
+                    None,
+                ),
+                TreeEntryKind::Directory { tree } => {
+                    ("directory", None, Some(tree.to_string()), None, None)
                 }
                 TreeEntryKind::Symlink { target } => {
-                    let consistent = sqlx::query_scalar::<_, bool>(
-                        "SELECT denju_persist_tree_entry($1,$2,'symlink',NULL,NULL,NULL,$3)",
-                    )
-                    .bind(tree.id().as_bytes().as_slice())
-                    .bind(entry.name())
-                    .bind(target)
-                    .fetch_one(&mut **tx)
-                    .await
-                    .map_err(internal_api_error)?;
-                    if !consistent {
-                        return Err(ApiError::new(
-                            ApiErrorCode::Internal,
-                            "stored Merkle tree entry conflicts with its semantic tree identity",
-                        ));
-                    }
+                    ("symlink", None, None, None, Some(target.as_str()))
                 }
-            }
+            };
+            rows.push(
+                serde_json::json!({"tree":tree.id().to_string(),"name":entry.name(),"kind":kind,
+                "blob":blob,"child":child,"executable":executable,"target":target}),
+            );
         }
+    }
+    let consistent = sqlx::query_scalar::<_, bool>(
+        "SELECT COALESCE(bool_and(denju_persist_tree_entry(decode(tree,'hex'),name,kind,
+         decode(blob,'hex'),decode(child,'hex'),executable,target)),true)
+         FROM jsonb_to_recordset($1) AS e(tree text,name text,kind text,blob text,child text,executable boolean,target text)"
+    ).bind(serde_json::Value::Array(rows)).fetch_one(&mut **tx).await.map_err(internal_api_error)?;
+    if !consistent {
+        return Err(ApiError::new(
+            ApiErrorCode::Internal,
+            "stored tree entry conflicts with its semantic identity",
+        ));
     }
     Ok(())
 }

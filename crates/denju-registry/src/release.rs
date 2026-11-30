@@ -1,26 +1,20 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    str::FromStr,
-    sync::atomic::Ordering,
-    time::Duration,
-};
+use std::str::FromStr;
 
 use denju_core::{
     AuthorPrincipalId, OperationId, ResourceId, Revision, RevisionId, parse_skill_document,
     validate_skill_snapshot,
 };
 use denju_wire::{
-    ApiError, ApiErrorCode, DirtyResource, PrivateRevisionResponse, PublicSkill,
-    PublicSkillManifest, PublishSkillRequest, PublishSkillResponse, RequestHash,
-    RestoreSkillRequest, SkillDeprecation, SkillRelease, SyncHint, SyncReconcileRequest,
-    SyncReconcileResponse, publish_skill_request_hash, restore_skill_request_hash,
+    ApiError, ApiErrorCode, PrivateRevisionResponse, PublicSkill, PublicSkillManifest,
+    PublishSkillRequest, PublishSkillResponse, RequestHash, RestoreSkillRequest, SkillDeprecation,
+    SkillRelease, publish_skill_request_hash, restore_skill_request_hash,
 };
 use serde_json::Value;
 use sqlx::{FromRow, Row};
 use uuid::Uuid;
 
 use crate::{
-    Registry, RegistryWake,
+    Registry,
     access::{skill_access_for_user, user_can_read_revision},
     ingest::{decode_32, manifest_blobs},
     internal_api_error,
@@ -66,87 +60,10 @@ impl ReleaseWorkspaceRow {
     }
 }
 
-pub(crate) use crate::outbox::enqueue_resource_wake;
-use crate::outbox::enqueue_skill_release_wake;
+pub(crate) use crate::outbox::record_resource_change;
+use crate::outbox::record_skill_release;
 
 impl Registry {
-    /// Lazily starts the disposable cross-instance wake bridge. Correctness never depends on
-    /// this task: EOF, process replacement, connection loss, or a missed notification is healed
-    /// by the client's authoritative reconcile on reconnect. The direct URL is intentionally
-    /// separate from pooled request SQL because PostgreSQL LISTEN requires a session connection.
-    pub fn ensure_wake_listener(&self) {
-        let Some(database_url) = self.database_listen_url.clone() else {
-            return;
-        };
-        if self
-            .wake_listener_started
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        let wake_tx = self.wake_tx.clone();
-        tokio::spawn(async move {
-            loop {
-                let mut listener = match sqlx::postgres::PgListener::connect(&database_url).await {
-                    Ok(listener) => listener,
-                    Err(_) => {
-                        crate::observability::record_wake_listener_error();
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        continue;
-                    }
-                };
-                if listener.listen("denju_wake").await.is_err() {
-                    crate::observability::record_wake_listener_error();
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                crate::observability::record_wake_listener_connected();
-                loop {
-                    // `try_recv` is intentionally used here instead of `recv`: SQLx's
-                    // `PgListener` eagerly reconnects before returning `Ok(None)` after a
-                    // transient connection loss. That gives us an observable reconnect edge
-                    // without changing the disposable-hint semantics.
-                    let notification = match listener.try_recv().await {
-                        Ok(Some(notification)) => notification,
-                        Ok(None) => {
-                            crate::observability::record_wake_listener_error();
-                            crate::observability::record_wake_listener_connected();
-                            continue;
-                        }
-                        Err(_) => {
-                            crate::observability::record_wake_listener_error();
-                            break;
-                        }
-                    };
-                    crate::observability::record_wake_notification();
-                    let Ok(hint) = serde_json::from_str::<SyncHint>(notification.payload()) else {
-                        let _ = wake_tx.send(RegistryWake::ResyncAll);
-                        continue;
-                    };
-                    match hint {
-                        SyncHint::Dirty { resources } => {
-                            for resource in resources {
-                                let Ok(resource_id) = Uuid::parse_str(&resource.resource_id) else {
-                                    let _ = wake_tx.send(RegistryWake::ResyncAll);
-                                    continue;
-                                };
-                                let _ = wake_tx.send(RegistryWake::Resource {
-                                    resource_id,
-                                    generation: resource.generation,
-                                });
-                            }
-                        }
-                        SyncHint::ResyncAll => {
-                            let _ = wake_tx.send(RegistryWake::ResyncAll);
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        });
-    }
-
     pub async fn publish_skill(
         &self,
         bearer: &str,
@@ -228,6 +145,12 @@ impl Registry {
             return Err(ApiError::new(
                 ApiErrorCode::Unauthorized,
                 "owned skill is unavailable",
+            ));
+        }
+        if !current.snapshot_key.starts_with("snapshots/v2/") {
+            return Err(ApiError::new(
+                ApiErrorCode::InvalidRequest,
+                "review metadata.denju-include in SKILL.md and sync a new revision before publishing this historical workspace; use an empty string for SKILL.md alone",
             ));
         }
         let expected_generation = i64::try_from(request.expected_generation).map_err(|_| {
@@ -327,10 +250,9 @@ impl Registry {
                 .execute(&mut *tx)
                 .await
                 .map_err(internal_api_error)?;
-                enqueue_resource_wake(&mut tx, resource_id.as_uuid(), generation).await?;
+                record_resource_change(&mut tx, resource_id.as_uuid(), generation).await?;
                 tx.commit().await.map_err(internal_api_error)?;
                 let _ = self.drain_pack_release_events(16).await;
-                let _ = self.drain_outbox(64).await;
                 return Ok(outcome);
             }
             if resource_authority.is_team && latest_revision != current.revision_id {
@@ -457,7 +379,7 @@ impl Registry {
         .execute(&mut *tx)
         .await
         .map_err(internal_api_error)?;
-        enqueue_skill_release_wake(
+        record_skill_release(
             &mut tx,
             resource_id.as_uuid(),
             generation,
@@ -470,7 +392,6 @@ impl Registry {
         // Common-case wake delivery is bounded and request-adjacent. The authoritative
         // outbox remains committed if this attempt is interrupted.
         let _ = self.drain_pack_release_events(16).await;
-        let _ = self.drain_outbox(64).await;
         Ok(outcome)
     }
 
@@ -583,6 +504,34 @@ impl Registry {
             .map_err(|error| ApiError::new(ApiErrorCode::Unavailable, error.to_string()))?;
         let entries = validate_skill_snapshot(&slug, &manifest, &snapshot_bytes)
             .map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?;
+        let (snapshot_key, snapshot_sha, snapshot_size) = if snapshot_key
+            .starts_with("snapshots/v2/")
+        {
+            (snapshot_key, snapshot_sha, snapshot_size)
+        } else {
+            let package = denju_core::build_package_snapshot(&slug, &entries).map_err(|error| {
+                ApiError::new(
+                    ApiErrorCode::InvalidRequest,
+                    format!("review the historical skill before restoring: {error}"),
+                )
+            })?;
+            let key = self
+                .store_snapshot(package.bytes())
+                .await
+                .map_err(crate::ingest::object_store_api_error)?;
+            (
+                key,
+                denju_core::BlobId::hash(package.bytes())
+                    .as_bytes()
+                    .to_vec(),
+                i64::try_from(package.bytes().len()).map_err(|_| {
+                    ApiError::new(
+                        ApiErrorCode::InvalidRequest,
+                        "restore package exceeds the size limit",
+                    )
+                })?,
+            )
+        };
         let skill_md = entries
             .iter()
             .find_map(|entry| match entry {
@@ -749,7 +698,7 @@ impl Registry {
         .bind(serde_json::to_value(&outcome).map_err(|error| ApiError::new(ApiErrorCode::Internal, error.to_string()))?)
         .execute(&mut *tx).await.map_err(internal_api_error)?;
         if !resource_authority.is_team {
-            enqueue_resource_wake(
+            record_resource_change(
                 &mut tx,
                 resource_id.as_uuid(),
                 u64::try_from(next_resource_generation).map_err(|_| {
@@ -759,107 +708,6 @@ impl Registry {
             .await?;
         }
         tx.commit().await.map_err(internal_api_error)?;
-        if !resource_authority.is_team {
-            let _ = self.drain_outbox(64).await;
-        }
         Ok(outcome)
-    }
-
-    pub async fn reconcile_subscriptions(
-        &self,
-        bearer: &str,
-        request: &SyncReconcileRequest,
-    ) -> Result<SyncReconcileResponse, ApiError> {
-        let catalog = self.subscription_catalog(bearer).await?;
-        let quarantined = catalog.quarantined.clone();
-        let known = request
-            .known
-            .iter()
-            .map(|item| (item.resource_id.as_str(), item))
-            .collect::<BTreeMap<_, _>>();
-        let desired_ids = catalog
-            .skills
-            .iter()
-            .map(|skill| skill.resource_id.as_str())
-            .chain(
-                catalog
-                    .quarantined
-                    .iter()
-                    .map(|resource| resource.resource_id.as_str()),
-            )
-            .collect::<BTreeSet<_>>();
-        let removed_resource_ids = request
-            .known
-            .iter()
-            .filter(|item| !desired_ids.contains(item.resource_id.as_str()))
-            .map(|item| item.resource_id.clone())
-            .collect::<Vec<_>>();
-        let skills = catalog
-            .skills
-            .into_iter()
-            .filter(|skill| {
-                known.get(skill.resource_id.as_str()).is_none_or(|local| {
-                    local.generation != skill.generation || local.revision_id != skill.revision_id
-                })
-            })
-            .collect::<Vec<_>>();
-        let changed_roots = skills.len() + removed_resource_ids.len() + quarantined.len();
-        crate::observability::record_reconcile(request.known.len(), changed_roots);
-        Ok(SyncReconcileResponse {
-            skills,
-            removed_resource_ids,
-            quarantined,
-        })
-    }
-
-    pub async fn watched_resource_ids(&self, bearer: &str) -> Result<BTreeSet<Uuid>, ApiError> {
-        let subject = self.subscription_subject(bearer).await?;
-        let mut tx = match subject {
-            crate::identity_support::SubscriptionSubject::Installation(id) => {
-                self.begin_installation_actor_tx(id).await?
-            }
-            crate::identity_support::SubscriptionSubject::User(id) => {
-                self.begin_actor_tx(id).await?
-            }
-        };
-        let rows = match subject {
-            crate::identity_support::SubscriptionSubject::Installation(id) => sqlx::query_scalar::<
-                _,
-                Uuid,
-            >(
-                "SELECT s.resource_id FROM installation_subscriptions s WHERE s.installation_id=$1",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(internal_api_error)?,
-            crate::identity_support::SubscriptionSubject::User(id) => {
-                sqlx::query_scalar::<_, Uuid>(
-                    "SELECT s.resource_id FROM account_subscriptions s WHERE s.user_id=$1",
-                )
-                .bind(id)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(internal_api_error)?
-            }
-        };
-        tx.commit().await.map_err(internal_api_error)?;
-        Ok(rows.into_iter().collect())
-    }
-
-    pub fn hint_for_wake(wake: &RegistryWake, watched: &BTreeSet<Uuid>) -> Option<SyncHint> {
-        match wake {
-            RegistryWake::Resource {
-                resource_id,
-                generation,
-            } if watched.contains(resource_id) => Some(SyncHint::Dirty {
-                resources: vec![DirtyResource {
-                    resource_id: resource_id.to_string(),
-                    generation: *generation,
-                }],
-            }),
-            RegistryWake::Resource { .. } => None,
-            RegistryWake::ResyncAll => Some(SyncHint::ResyncAll),
-        }
     }
 }

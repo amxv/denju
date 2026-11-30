@@ -28,7 +28,7 @@ pub(crate) struct PackCatalogState {
 }
 
 #[derive(Debug, Clone)]
-struct PackCandidate {
+pub(crate) struct PackCandidate {
     source: DesiredSource,
     desired: Option<SubscribedSkill>,
 }
@@ -74,7 +74,7 @@ async fn recover_incomplete_apply_state(
 
 pub(crate) async fn refresh_catalog(
     context: &InstalledContext,
-) -> Result<PackCatalogState, RuntimeError> {
+) -> Result<BTreeMap<String, Vec<PackCandidate>>, RuntimeError> {
     let catalog = context
         .client
         .pack_subscriptions()
@@ -152,6 +152,14 @@ pub(crate) async fn refresh_catalog(
         .await
         .map_err(local_error)?;
 
+    Ok(candidates)
+}
+
+pub(crate) async fn resolve_catalog(
+    context: &InstalledContext,
+    candidates: &BTreeMap<String, Vec<PackCandidate>>,
+) -> Result<PackCatalogState, RuntimeError> {
+    let now = now_unix_ms();
     let subscriptions = context
         .db
         .subscriptions()
@@ -226,7 +234,7 @@ pub(crate) async fn refresh_catalog(
             .iter()
             .map(|candidate| candidate.source.clone())
             .collect::<Vec<_>>();
-        if let Some(record) = subscriptions.get(&resource_id) {
+        if let Some(record) = subscriptions.get(resource_id) {
             all_sources.push(DesiredSource {
                 resource_id: resource_id.clone(),
                 revision_id: record.desired_revision_id.clone(),
@@ -235,7 +243,7 @@ pub(crate) async fn refresh_catalog(
                 kind: DesiredSourceKind::DirectSubscription,
             });
         }
-        if let Some(record) = owned.get(&resource_id) {
+        if let Some(record) = owned.get(resource_id) {
             all_sources.push(DesiredSource {
                 resource_id: resource_id.clone(),
                 revision_id: record.desired_revision_id.clone(),
@@ -244,23 +252,23 @@ pub(crate) async fn refresh_catalog(
                 kind: DesiredSourceKind::OwnedWorkspace,
             });
         }
-        match resolve_desired_sources(all_sources, active.get(&resource_id).map(String::as_str)) {
+        match resolve_desired_sources(all_sources, active.get(resource_id).map(String::as_str)) {
             ResolvedDesiredState::Selected { source, .. } => {
                 if source.kind == DesiredSourceKind::TeamAssignment {
-                    if subscriptions.contains_key(&resource_id) {
+                    if subscriptions.contains_key(resource_id) {
                         suppress_subscriptions
                             .push((resource_id.clone(), source.source_id.clone()));
                     }
-                    if owned.contains_key(&resource_id) {
+                    if owned.contains_key(resource_id) {
                         suppress_owned.push((resource_id.clone(), source.source_id.clone()));
                     }
                 }
                 if let Some(candidate) = requirements
-                    .into_iter()
+                    .iter()
                     .find(|candidate| candidate.source.source_id == source.source_id)
-                    && let Some(value) = candidate.desired
+                    && let Some(value) = &candidate.desired
                 {
-                    desired.insert(resource_id, value);
+                    desired.insert(resource_id.clone(), value.clone());
                 }
             }
             ResolvedDesiredState::Conflict { sources, .. } => {

@@ -8,11 +8,12 @@ use std::{
 
 use denju_core::{
     BlobId, OperationId, ResourceId, ResourceLocator, RevisionId, SkillManifest,
-    build_deterministic_skill_snapshot, build_skill_manifest, validate_skill_snapshot,
+    build_package_snapshot, build_skill_manifest, validate_skill_snapshot,
 };
 use denju_local::{
     DesiredSkillMaterialization, ImportJournal, ImportJournalPayload, JournalState,
-    OwnedSkillRecord, materialize_skill_snapshot, read_skill_source, reconcile_harness_projections,
+    OwnedSkillRecord, materialize_skill_snapshot, read_declared_package,
+    reconcile_harness_projections,
 };
 use denju_wire::{
     CliErrorCode, PrivateSkillImportCommitRequest, PrivateSkillImportRequest, PublicSkillManifest,
@@ -28,11 +29,56 @@ use crate::{
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportOutcome {
+    pub source_backup: PathBuf,
     pub state: &'static str,
     pub resource_id: String,
     pub locator: String,
     pub revision_id: String,
     pub harness_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ImportPreview {
+    included: Vec<String>,
+    omitted: Vec<String>,
+    total_bytes: usize,
+}
+
+impl ImportPreview {
+    pub(crate) fn render(&self) -> String {
+        let mut lines = vec![format!(
+            "{} files, {} bytes",
+            self.included.len(),
+            self.total_bytes
+        )];
+        lines.extend(self.included.iter().map(|path| format!("  include {path}")));
+        lines.extend(self.omitted.iter().map(|path| format!("  omit    {path}")));
+        lines.join("\n")
+    }
+}
+
+pub(crate) fn inspect(source: &Path) -> Result<ImportPreview, RuntimeError> {
+    let entries = read_declared_package(source).map_err(source_error)?;
+    let name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| source_error("invalid skill directory name"))?;
+    build_skill_manifest(name, &entries).map_err(source_error)?;
+    let mut included = Vec::new();
+    let mut total_bytes = 0;
+    for entry in entries {
+        if let denju_core::OwnedSkillEntry::File { path, bytes, .. } = entry {
+            included.push(path);
+            total_bytes += bytes.len();
+        }
+    }
+    included.sort();
+    let omitted = denju_local::omitted_package_paths(source, &included).map_err(source_error)?;
+    Ok(ImportPreview {
+        included,
+        omitted,
+        total_bytes,
+    })
 }
 
 pub async fn import(source: &Path, to: Option<&str>) -> Result<ImportOutcome, RuntimeError> {
@@ -71,7 +117,12 @@ pub async fn import(source: &Path, to: Option<&str>) -> Result<ImportOutcome, Ru
 
     if journal.is_none() && absolute_candidate.exists() {
         // Reject a symlink root before canonicalization changes what the user actually named.
-        read_skill_source(&absolute_candidate).map_err(source_error)?;
+        if !fs::symlink_metadata(&absolute_candidate)
+            .map_err(local_error)?
+            .is_dir()
+        {
+            return Err(source_error("skill source must be a real directory"));
+        }
         let canonical = fs::canonicalize(&absolute_candidate).map_err(local_error)?;
         let canonical_text = canonical.display().to_string();
         journal = context
@@ -265,17 +316,32 @@ pub async fn import(source: &Path, to: Option<&str>) -> Result<ImportOutcome, Ru
         journal.state = JournalState::Switched;
     }
 
+    let source = PathBuf::from(&journal.payload.source_path);
+    let harness_roots = [&context.roots.codex_root, &context.roots.claude_root]
+        .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.clone()));
+    let backup_parent = source
+        .ancestors()
+        .skip(1)
+        .find(|parent| harness_roots.iter().all(|root| !parent.starts_with(root)))
+        .ok_or_else(|| source_error("cannot archive an import outside the harness roots"))?;
+    let backups = backup_parent.join(".denju-import-backups");
+    let source_backup = backups.join(journal.operation_id.to_string());
     if journal.state == JournalState::Switched {
-        let source = PathBuf::from(&journal.payload.source_path);
         if source.exists() {
             verify_source_unchanged(&journal.payload, &manifest)?;
-            fs::remove_dir_all(&source).map_err(|error| {
-                RuntimeError::new(
-                    CliErrorCode::LocalState,
-                    format!("managed import is safe, but failed to remove source: {error}"),
-                )
-                .recovery(format!("denju import {}", journal.payload.source_path))
-            })?;
+            match fs::create_dir(&backups) {
+                Ok(()) => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        && fs::symlink_metadata(&backups).is_ok_and(|m| m.is_dir()) => {}
+                Err(e) => return Err(local_error(e)),
+            }
+            if source_backup.try_exists().map_err(local_error)? {
+                return Err(local_error(
+                    "source backup already exists; both copies have been preserved",
+                ));
+            }
+            fs::rename(&source, &source_backup).map_err(local_error)?;
         }
         let projections =
             reconcile_harness_projections(&context.paths, &context.db, &context.roots)
@@ -315,6 +381,7 @@ pub async fn import(source: &Path, to: Option<&str>) -> Result<ImportOutcome, Ru
             })?,
     };
     Ok(ImportOutcome {
+        source_backup,
         state: "imported",
         resource_id: resource_id_text,
         locator: locator_text,
@@ -329,7 +396,7 @@ async fn create_import_journal(
     source_text: String,
     owner: &str,
 ) -> Result<ImportJournal, RuntimeError> {
-    let entries = read_skill_source(source).map_err(source_error)?;
+    let entries = read_declared_package(source).map_err(source_error)?;
     let skill_name = source
         .file_name()
         .and_then(|name| name.to_str())
@@ -340,7 +407,7 @@ async fn create_import_journal(
             )
         })?
         .to_owned();
-    let snapshot = build_deterministic_skill_snapshot(&skill_name, &entries)
+    let snapshot = build_package_snapshot(&skill_name, &entries)
         .map_err(|error| RuntimeError::new(CliErrorCode::ContentVerification, error.to_string()))?;
     let snapshot_size = u64::try_from(snapshot.bytes().len()).map_err(|_| {
         RuntimeError::new(
@@ -513,7 +580,7 @@ fn verify_source_unchanged(
     if !source.exists() {
         return Ok(());
     }
-    let entries = read_skill_source(source).map_err(source_error)?;
+    let entries = read_declared_package(source).map_err(source_error)?;
     let actual = build_skill_manifest(&payload.skill_name, &entries)
         .map_err(|error| RuntimeError::new(CliErrorCode::ContentVerification, error.to_string()))?;
     if &actual != expected {

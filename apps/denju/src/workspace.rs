@@ -1,3 +1,6 @@
+mod upstream;
+pub(crate) use upstream::upstream_changes;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, str::FromStr};
 
@@ -29,6 +32,8 @@ pub(crate) struct WorkspacePass {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct StatusOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) upstream_checked_at_unix_ms: Option<i64>,
     pub(crate) state: &'static str,
     pub(crate) resources: Vec<ResourceStatus>,
     pub(crate) forks: Vec<ForkStatus>,
@@ -152,39 +157,7 @@ pub(crate) async fn status() -> Result<StatusOutcome, RuntimeError> {
             ],
         });
     }
-    if db
-        .identity()
-        .await
-        .map_err(local_error)?
-        .is_some_and(|identity| identity.session_backend.is_some())
-        && let Ok(context) = crate::public::installed_context(true).await
-        && let Ok(catalog) = context.client.private_skills().await
-    {
-        for skill in catalog.skills {
-            let Some(provenance) = skill.fork else {
-                continue;
-            };
-            if let Ok(history) = context
-                .client
-                .skill_history(&provenance.upstream_locator)
-                .await
-                && history.workspace_revision_id != provenance.sync_base_revision_id
-            {
-                forks.push(ForkStatus {
-                    resource_id: skill.resource_id,
-                    locator: skill.locator.clone(),
-                    state: "upstream_ahead",
-                    message: format!(
-                        "{} advanced from {} to {}",
-                        provenance.upstream_locator,
-                        short_id(&provenance.sync_base_revision_id),
-                        short_id(&history.workspace_revision_id)
-                    ),
-                    next_commands: vec![format!("denju fork sync {}", skill.locator)],
-                });
-            }
-        }
-    }
+    let upstream_checked_at_unix_ms = upstream::append_cached(&db, &locators, &mut forks).await?;
     let pack_sources_by_id = db
         .pack_subscriptions()
         .await
@@ -266,6 +239,7 @@ pub(crate) async fn status() -> Result<StatusOutcome, RuntimeError> {
         });
     }
     Ok(StatusOutcome {
+        upstream_checked_at_unix_ms,
         state: if resources.is_empty() && forks.is_empty() && packs.is_empty() {
             "healthy"
         } else {
@@ -275,10 +249,6 @@ pub(crate) async fn status() -> Result<StatusOutcome, RuntimeError> {
         forks,
         packs,
     })
-}
-
-fn short_id(value: &str) -> &str {
-    value.get(..12).unwrap_or(value)
 }
 
 fn status_commands(
@@ -592,7 +562,7 @@ async fn capture_one(
     let revision = Revision::new(scan.manifest.root_tree(), vec![parent], author, operation)
         .map_err(|error| RuntimeError::new(CliErrorCode::LocalState, error.to_string()))?;
     let manifest = PublicSkillManifest::from_core(&scan.manifest);
-    db.enqueue_local_revision(
+    db.enqueue_draft_checkpoint(
         LocalRevisionRecord {
             operation_id: operation.to_string(),
             resource_id: record.resource_id.clone(),
@@ -606,6 +576,7 @@ async fn capture_one(
             state: "queued".to_owned(),
         },
         now_unix_ms(),
+        author,
     )
     .await
     .map_err(local_error)?;
@@ -733,6 +704,14 @@ pub(crate) async fn upload_one(
     context: &InstalledContext,
     revision: &LocalRevisionRecord,
 ) -> Result<(), RuntimeError> {
+    if !context
+        .db
+        .mark_upload_started(revision.operation_id.clone())
+        .await
+        .map_err(local_error)?
+    {
+        return Ok(());
+    }
     let manifest: PublicSkillManifest = serde_json::from_str(&revision.manifest_json)
         .map_err(|error| RuntimeError::new(CliErrorCode::LocalState, error.to_string()))?;
     let operation = revision.operation_id.clone();

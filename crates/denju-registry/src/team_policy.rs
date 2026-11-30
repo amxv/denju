@@ -167,7 +167,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 
@@ -228,7 +227,6 @@ impl Registry {
         )
         .await?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 
@@ -457,7 +455,6 @@ impl Registry {
         tx.commit().await.map_err(internal_api_error)?;
         // Acceptance is the authority transition. The new owner may have been a plain member and
         // now gains publisher/private-workspace state; the former owner also changes role.
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
         Ok(outcome)
     }
 
@@ -571,8 +568,6 @@ impl Registry {
         .await
         .map_err(internal_api_error)?;
         tx.commit().await.map_err(internal_api_error)?;
-        let _ = self.wake_tx.send(crate::RegistryWake::ResyncAll);
-        let _ = self.drain_outbox(256).await;
         Ok(outcome)
     }
 }

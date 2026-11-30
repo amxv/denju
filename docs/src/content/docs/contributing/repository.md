@@ -15,10 +15,10 @@ apps/
 
 crates/
   denju-core/        pure IDs, paths, Merkle content, revisions, merges
-  denju-wire/        versioned CLI/API/SSE data contracts
+  denju-wire/        versioned CLI/API data contracts
   denju-sync/        deterministic desired-state reconciliation
   denju-local/       SQLite, filesystem, projections, services, credentials
-  denju-client/      registry HTTP/SSE + signed object transfers
+  denju-client/      registry HTTP + signed object transfers
   denju-registry/    PostgreSQL/S3 registry use cases and migrations
   denju-testkit/     shared test fixtures only
 
@@ -41,7 +41,7 @@ It should not know about Tokio, PostgreSQL, SQLite, HTTP, process environment, o
 
 Desired-state reconciliation is modeled so the important decision can be tested independently from network or filesystem timing.
 
-`denju-local` executes local SQLite/filesystem/service effects. `denju-client` executes registry HTTP/SSE/object transfers. This keeps the synchronization model from becoming an implicit pile of callbacks spread across I/O code.
+`denju-local` executes local SQLite/filesystem/service effects. `denju-client` executes registry HTTP/object transfers. This keeps the synchronization model from becoming an implicit pile of callbacks spread across I/O code.
 
 ## `denju-registry` owns hosted authority
 
