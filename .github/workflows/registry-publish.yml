@@ -13,7 +13,8 @@ on:
         type: string
 
 permissions:
-  contents: read
+  # GitHub only exposes draft releases to callers with push access.
+  contents: write
   packages: write
   actions: write
 
@@ -51,4 +52,5 @@ jobs:
             awk -F@ -v repo="${image%:*}" '$1 == repo {print $2; exit}')"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           gh workflow run registry-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f digest="$digest"
+          gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
           echo "Dispatched registry deployment for \`$digest\`." >> "$GITHUB_STEP_SUMMARY"
