@@ -38,7 +38,7 @@ jobs:
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
           [[ "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
           git merge-base --is-ancestor "$REVISION" HEAD
-          tag="registry-transfer-$REVISION"
+          tag="registry-transfer-$REVISION-${CHECKSUM:0:16}"
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/denju-server:git-$REVISION"
           test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
           gh release download "$tag" --pattern registry.tar.gz --dir "$RUNNER_TEMP"

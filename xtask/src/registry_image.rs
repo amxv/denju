@@ -64,25 +64,7 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
     if !status.success() {
         return Err(format!("registry image smoke failed: {status}"));
     }
-    let status = Command::new("docker")
-        .args(["push", &image])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err(format!("GHCR push failed: {status}"));
-    }
-    let refs = output(Command::new("docker").args([
-        "image",
-        "inspect",
-        "--format",
-        "{{range .RepoDigests}}{{println .}}{{end}}",
-        &image,
-    ]))?;
-    let digest = refs
-        .lines()
-        .find_map(|s| s.strip_prefix("ghcr.io/amxv/denju-server@"))
-        .ok_or_else(|| "published image has no registry digest".to_owned())?;
-    println!("gh workflow run registry-deploy.yml --ref main -f digest={digest}");
+    println!("Verified {image} on Boat");
     Ok(())
 }
 

@@ -46,7 +46,7 @@ jobs:
           printf 'FROM %s\n' "$image" > "$context/Dockerfile"
           jq -n --arg org "$VERCEL_ORG_ID" --arg project "$VERCEL_PROJECT_ID" '{orgId:$org,projectId:$project}' > "$context/.vercel/project.json"
           vc=(npx --yes vercel@65.1.0)
-          url="$("${vc[@]}" deploy "$context" --prod --skip-domain --yes --json | jq -er '.deployment.url')"
+          url="$("${vc[@]}" deploy "$context" --prod --skip-domain --yes --json | jq -er '.url')"
           cd "$context"
           "${vc[@]}" curl /health/ready --deployment "$url" -- --fail --silent --show-error
           "${vc[@]}" promote "$url" --yes

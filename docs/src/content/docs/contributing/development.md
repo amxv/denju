@@ -31,11 +31,11 @@ cargo xtask fuzz
 
 Tagged releases publish the multi-architecture self-host image, CLI binaries, and npm installer. The hosted registry has an independent deployment workflow.
 
-From a clean committed checkout, run `boatparty run registry-image`. The sandbox needs a Docker login with package-write access to `ghcr.io/amxv/denju-server`. The command builds the Linux production image, runs the isolated PostgreSQL and Garage smoke test, pushes the verified image, and prints the GitHub CLI command to deploy that digest. Run the printed command to request production promotion from the main branch.
+From a clean checkout, run `python3 scripts/deploy_registry.py`, or pass a specific commit already on main. This command requires Python 3.11+, Boatparty, and a GitHub CLI account with repository and workflow access. Boat builds the Linux image and runs the PostgreSQL and Garage smoke test. GitHub Actions verifies the transferred archive checksum and image revision, publishes to GHCR with its repository package permission, dispatches deployment by digest, and removes the temporary draft asset.
 
 The workflow pulls the exact image by digest, runs its migration command, stages a Vercel production deployment, checks its readiness, and promotes it. It verifies that the public hostname points to the promoted deployment. Keep migrations compatible with the currently serving binary throughout the transition.
 
-For the upgrade from v0.3.8, first build the preparatory runtime with `boatparty run registry-image 227bd1f` and deploy its digest against schema 17. That runtime accepts later migrations whose descriptions begin with `compatible `. It has been exercised against schema 18. Keep that image digest as the application rollback target when applying the snapshot-retention migration. The original v0.3.8 image requires exactly schema 17.
+For the upgrade from v0.3.8, for a rolling cutover, deploy the preparatory runtime with `python3 scripts/deploy_registry.py 227bd1f` against schema 17. That runtime accepts later migrations whose descriptions begin with `compatible `. It has been exercised against schema 18. Keep that image digest as the application rollback target when applying the snapshot-retention migration. The original v0.3.8 image requires exactly schema 17.
 
 GitHub Actions needs the project-scoped registry `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, and the migration-owner secret `DENJU_DATABASE_MIGRATION_URL`. Set the repository variable `VERCEL_REGISTRY_ORIGIN` to the public HTTPS origin. Only the migration process receives the owner connection. The docs deployment uses separate project credentials.
 
