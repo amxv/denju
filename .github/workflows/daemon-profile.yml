@@ -3,6 +3,11 @@ name: Native daemon profile
 on:
   workflow_dispatch:
     inputs:
+      architecture:
+        description: Native hosted Mac architecture
+        type: choice
+        default: arm64
+        options: [arm64, intel]
       baseline:
         description: Published baseline tag to profile on the same runner (optional)
         type: string
@@ -12,7 +17,7 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-15
+    runs-on: ${{ inputs.architecture == 'intel' && 'macos-15-intel' || 'macos-26' }}
     steps:
       - uses: actions/checkout@v7
       - name: Build native daemon
@@ -26,8 +31,12 @@ jobs:
           set -euo pipefail
           [[ "$BASELINE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           dir=$(mktemp -d)
-          asset=denju_darwin_arm64
-          digest=$(gh release view "$BASELINE" --json assets --jq '.assets[] | select(.name=="denju_darwin_arm64") | .digest')
+          case "$(uname -m)" in
+            arm64) asset=denju_darwin_arm64 ;;
+            x86_64) asset=denju_darwin_amd64 ;;
+            *) exit 1 ;;
+          esac
+          digest=$(gh release view "$BASELINE" --json assets | jq -er --arg asset "$asset" '.assets[] | select(.name==$asset) | .digest')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           gh release download "$BASELINE" --pattern "$asset" --dir "$dir"
           (cd "$dir" && printf '%s  %s\n' "${digest#sha256:}" "$asset" | shasum -a 256 --check)
