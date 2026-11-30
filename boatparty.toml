@@ -1,0 +1,64 @@
+# boatparty project configuration. Check this file in.
+# The project name names this project's sandbox pool and its limits in
+# the per-user account.toml, so keep it stable.
+# `boatparty config show --resolved --origin` prints the effective
+# configuration and where each value comes from.
+version = 1
+
+[project]
+name = "denju"
+# Presets apply in this order and this file overrides them;
+# `boatparty preset show <name>` prints one.
+presets = ["rust", "bun"]
+
+[sync]
+# Ship branches and origin/main so `just verify` can diff against
+# origin/main exactly as it does locally.
+history = "full"
+
+[run]
+# `boatparty run <recipe> [args]` runs a Justfile recipe, e.g.
+# `boatparty run check denju` or `boatparty run verify`.
+script = "just"
+
+[run.env]
+PATH = "/home/user/.local/bin:$PATH"
+
+[[ensure]]
+# Developer CLIs the Justfile and AGENTS.md expect, pinned. Bump a version
+# here, then `boatparty base build`.
+name = "dev-tools"
+check = '''
+[ "$(just --version 2>/dev/null)" = "just 1.59.0" ] &&
+[ "$(locguard --version 2>/dev/null)" = "locguard 0.1.2" ]
+'''
+run = '''
+set -euo pipefail
+mkdir -p "$HOME/.local/bin"
+tmp=$(mktemp -d)
+curl -fsSL https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz \
+  | tar -xz -C "$tmp" just
+install -m 0755 "$tmp/just" "$HOME/.local/bin/just"
+curl -fsSL https://github.com/amxv/locguard/releases/download/v0.1.2/locguard-x86_64-unknown-linux-gnu.tar.xz \
+  | tar -xJ -C "$tmp" --strip-components=1
+install -m 0755 "$tmp/locguard" "$HOME/.local/bin/locguard"
+rm -rf "$tmp"
+'''
+
+[base]
+# Warm every Cargo mode the Justfile uses (check, clippy, test) for the whole
+# workspace, and pre-pull the `just dev` containers, so a new sandbox only
+# compiles what changed since the base.
+warm = '''
+set -euo pipefail
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+cargo test --locked --workspace --no-run
+docker compose -f deploy/dev.compose.yml pull --quiet
+'''
+stale_inputs = ["Cargo.lock", "rust-toolchain.toml", "bun.lock", "package.json", "deploy/dev.compose.yml", "boatparty.toml"]
+auto_refresh = true
+
+[gate]
+# `boatparty gate` runs the full CI gate on a committed revision.
+command = "just full"

@@ -42,20 +42,35 @@ Keep dependencies one-way toward `denju-core`; binaries wire product logic rathe
 - Prefer existing repository patterns over introducing parallel abstractions or second command paths.
 - Keep large files under control; use `locguard` while iterating when useful.
 
+## Remote builds: compile only on the boatparty sandbox
+
+**Never compile, test, lint, or run Cargo/Bun build steps on this machine.** Every such command runs on the project's boat.dev Linux sandbox through `boatparty`, configured by the checked-in `boatparty.toml`. Read the `boatparty` skill before first use.
+
+- `boatparty run <recipe> [args]` syncs the working tree (tracked and untracked, minus ignored files), runs that `just` recipe in the sandbox checkout, streams output, exits with the command's status, and copies file changes back. Example: `boatparty run check denju`.
+- Anything that is not a recipe: `boatparty run -- cargo test -p denju some_test` or `boatparty run --sh 'cargo build 2>&1 | tail -n 30'`.
+- They can run for minutes: start them as managed background processes where the harness offers one (`gg_process` in Golden Goose). Never substitute local `cargo`, `just`, `bun run check`, or `rustc`.
+- Exit status **125** means boatparty or the sandbox failed, not the code: retry once, then report it as an infrastructure problem, never as a failing test.
+- Do not `boatparty stop` between commands; sandboxes stop themselves when idle, and starts are rate-limited. Never run `boatparty rm`, `pool prune`, `base rm`, or `limits set` unless the user asks.
+- Long-lived processes (for example `just dev`) use `boatparty serve --forward auto:7788 -- just dev`; send later edits with `boatparty sync`.
+- `boatparty fetch <path>` retrieves ignored build outputs such as `target/debug/denju`. Note the sandbox is Linux x86_64.
+- New sandboxes start from a saved base with the toolchain, `just`, `locguard`, Bun dependencies, `just dev` container images, and a warm workspace `target/` already in place. After changing `Cargo.lock`, `rust-toolchain.toml`, `bun.lock`, `package.json`, `deploy/dev.compose.yml`, or `boatparty.toml`, the base refreshes itself; run `boatparty base build` to refresh it immediately.
+- Pure reads (`git`, `rg`, file inspection) and editing stay local.
+
 ## Verification: keep the feedback loop scoped
 
-Use `just` as the agent-facing command menu. The obvious commands are intentionally the cheap/scoped ones; commands containing `full` are the expensive repository-wide gates.
+Use `just` as the agent-facing command menu, always invoked on the sandbox as `boatparty run <recipe>`. The obvious commands are intentionally the cheap/scoped ones; commands containing `full` are the expensive repository-wide gates. Below, `just X` is shorthand for `boatparty run X`.
 
 ```bash
-just                         # show the command menu
-just check denju             # fastest type-check for one package
-just test denju              # all tests for one package
-just test-target denju cli   # one integration-test binary
-just lint denju              # fast Clippy, default targets, no dependency linting
-just lint denju denju-registry
-just verify                  # canonical pre-handoff gate; auto-detect changed packages
-just verify denju denju-registry  # explicit scoped pre-handoff gate
-just full                    # comprehensive CI/release gate
+boatparty run -- just                 # show the command menu
+boatparty run check denju             # fastest type-check for one package
+boatparty run test denju              # all tests for one package
+boatparty run test-target denju cli   # one integration-test binary
+boatparty run lint denju              # fast Clippy, default targets, no dependency linting
+boatparty run lint denju denju-registry
+boatparty run verify                  # canonical pre-handoff gate; auto-detect changed packages
+boatparty run verify denju denju-registry  # explicit scoped pre-handoff gate
+boatparty run full                    # comprehensive CI/release gate
+boatparty gate                        # `just full` on the committed HEAD, on a dedicated sandbox
 ```
 
 ### Iteration order
@@ -76,17 +91,17 @@ just full                    # comprehensive CI/release gate
 For example, a CLI help change plus a small `denju-registry` rename fix should normally look like:
 
 ```bash
-just test-target denju cli
-just check denju-registry
+boatparty run test-target denju cli
+boatparty run check denju-registry
 # iterate until behavior is right
-just verify
+boatparty run verify
 ```
 
 That replaces the much more expensive pattern of running all `denju` tests, a registry check, and then separate all-target Clippy commands for each package.
 
 `cargo xtask check` remains the canonical repository-wide CI contract behind `just full`. `just` is the discoverable UX and stays thin. Lightweight package selection lives in `scripts/scoped_verify.py` so the fast path does not have to compile xtask; heavyweight generation, deployment, release, and repository-wide automation stays in `xtask`. Do not add a Makefile as a second command authority. The docs and npm workspaces are intentionally separate from runtime Rust code.
 
-For line-count feedback, `locguard` checks the dirty/changed source tree quickly and `locguard scan` checks the complete eligible repository. It supplements, never replaces, the relevant Cargo/xtask/docs checks.
+For line-count feedback (locally or with `boatparty run -- locguard`), `locguard` checks the dirty/changed source tree quickly and `locguard scan` checks the complete eligible repository. It supplements, never replaces, the relevant Cargo/xtask/docs checks.
 
 ## Safety
 
@@ -98,4 +113,4 @@ For line-count feedback, `locguard` checks the dirty/changed source tree quickly
 
 ### Docs deployment
 
-The Docs GitHub Actions workflow deploys production only for the watched site paths; Vercel Git auto-deployments and `ignoreCommand` stay disabled. It uses the project-scoped `VERCEL_DOCS_TOKEN` Actions secret and `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` Actions variables. Keep the separate `VERCEL_TOKEN` and Vercel ID **secrets** for registry release deployments untouched. Check Astro locally; builds run in CI.
+The Docs GitHub Actions workflow deploys production only for the watched site paths; Vercel Git auto-deployments and `ignoreCommand` stay disabled. It uses the project-scoped `VERCEL_DOCS_TOKEN` Actions secret and `VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` Actions variables. Keep the separate `VERCEL_TOKEN` and Vercel ID **secrets** for registry release deployments untouched. Check Astro on the sandbox with `boatparty run docs`; builds run in CI.
