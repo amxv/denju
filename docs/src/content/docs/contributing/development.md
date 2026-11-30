@@ -33,7 +33,7 @@ Tagged releases publish the multi-architecture self-host image, CLI binaries, an
 
 From a clean checkout, run `python3 scripts/deploy_registry.py`, or pass a specific commit already on main. This command requires Python 3.11+, Boatparty, and a GitHub CLI account with repository and workflow access. Boat builds the Linux image and runs the PostgreSQL and Garage smoke test. GitHub Actions verifies the transferred archive checksum and image revision, publishes to GHCR with its repository package permission, dispatches deployment by digest, and removes the temporary draft asset.
 
-The workflow pulls the exact image by digest, runs its migration command, stages a Vercel production deployment, checks its readiness, and promotes it. It verifies that the public hostname points to the promoted deployment. Keep migrations compatible with the currently serving binary throughout the transition.
+The workflow pulls the exact image by digest, applies migrations, and deploys directly to production. It compares the public hostname’s deployment ID with the ID Vercel returned, then checks readiness through the public URL.
 
 For the upgrade from v0.3.8, for a rolling cutover, deploy the preparatory runtime with `python3 scripts/deploy_registry.py 227bd1f` against schema 17. That runtime accepts later migrations whose descriptions begin with `compatible `. It has been exercised against schema 18. Keep that image digest as the application rollback target when applying the snapshot-retention migration. The original v0.3.8 image requires exactly schema 17.
 

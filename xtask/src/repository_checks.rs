@@ -454,7 +454,7 @@ fn check_registry_release_deploy(release: &str, deploy: &str) -> Result<(), Stri
         "VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}",
         "DENJU_DATABASE_MIGRATION_URL: ${{ secrets.DENJU_DATABASE_MIGRATION_URL }}",
         "denju-server@$IMAGE_DIGEST",
-        "--skip-domain",
+        "--prod --yes --json",
         "test \"$expected\" = \"$live\"",
     ] {
         if !deploy.contains(required) {
@@ -466,9 +466,8 @@ fn check_registry_release_deploy(release: &str, deploy: &str) -> Result<(), Stri
         "docker pull",
         "docker run --rm",
         " deploy ",
-        " curl /health/ready",
-        " promote ",
-        " inspect ",
+        "api.vercel.com/v13/deployments/",
+        "/health/ready",
     ] {
         let Some((_, tail)) = remaining.split_once(step) else {
             return Err(format!(
@@ -602,14 +601,14 @@ mod tests {
     }
 
     #[test]
-    fn registry_deploy_checks_readiness_before_promotion() {
+    fn registry_deploy_checks_the_live_alias_and_readiness() {
         let deploy = include_str!("../../.github/workflows/registry-deploy.yml");
         let release = include_str!("../../.github/workflows/release.yml");
         check_registry_release_deploy(release, deploy).unwrap();
         assert!(
             check_registry_release_deploy(
                 release,
-                &deploy.replace(" curl /health/ready", " curl /health/live")
+                &deploy.replace("/health/ready", "/health/live")
             )
             .is_err()
         );

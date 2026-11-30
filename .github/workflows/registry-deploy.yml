@@ -46,11 +46,8 @@ jobs:
           printf 'FROM %s\n' "$image" > "$context/Dockerfile"
           jq -n --arg org "$VERCEL_ORG_ID" --arg project "$VERCEL_PROJECT_ID" '{orgId:$org,projectId:$project}' > "$context/.vercel/project.json"
           vc=(npx --yes vercel@65.1.0)
-          url="$("${vc[@]}" deploy "$context" --prod --skip-domain --yes --json | jq -er '.url')"
-          cd "$context"
-          "${vc[@]}" curl /health/ready --deployment "$url" -- --fail --silent --show-error
-          "${vc[@]}" promote "$url" --yes
-          expected="$("${vc[@]}" inspect "$url" --json | jq -er '.id')"
-          live="$("${vc[@]}" inspect "$VERCEL_REGISTRY_ORIGIN" --json | jq -er '.id')"
+          expected="$("${vc[@]}" deploy "$context" --prod --yes --json | jq -er '.id')"
+          host="${VERCEL_REGISTRY_ORIGIN#https://}"
+          live="$(curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" "https://api.vercel.com/v13/deployments/${host%/}?teamId=$VERCEL_ORG_ID" | jq -er '.id')"
           test "$expected" = "$live"
           curl --fail --silent --show-error --retry 4 "${VERCEL_REGISTRY_ORIGIN%/}/health/ready"
