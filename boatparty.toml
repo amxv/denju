@@ -69,6 +69,10 @@ exit 1
 # dev-images step.
 warm = '''
 set -euo pipefail
+# Recompile the workspace's own crates every time: boatparty prunes
+# incremental caches that a warm-up leaves untouched, so a no-op rebuild
+# would otherwise save a base without them.
+git ls-files -z -- '*.rs' | xargs -0 touch -d "@$(($(date +%s) - 2))"
 cargo check --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --workspace --no-run
