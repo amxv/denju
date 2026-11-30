@@ -94,6 +94,7 @@ jobs:
           commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA")
           test "$(jq -r .sha <<<"$commit")" = "$GITHUB_SHA"
           npx --yes vercel@65.1.0 deploy --prebuilt --prod --yes --non-interactive \
+            --meta "githubDeployment=1" \
             --meta "githubCommitAuthorLogin=$(jq -er .author.login <<<"$commit")" \
             --meta "githubCommitAuthorName=$(jq -er .commit.author.name <<<"$commit")" \
             --meta "githubCommitAuthorEmail=$(jq -er .commit.author.email <<<"$commit")" \
