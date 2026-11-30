@@ -720,7 +720,12 @@ impl RegistryClient {
         if !status.is_success() {
             return Err(ClientError::UnexpectedStatus(status));
         }
-        let bytes = response.bytes().await?.to_vec();
+        let limit = usize::try_from(descriptor.size_bytes).map_err(|_| {
+            ClientError::ContentMismatch("snapshot size exceeds platform limit".into())
+        })?;
+        let bytes = bounded_body(response, limit).await?.ok_or_else(|| {
+            ClientError::ContentMismatch("snapshot exceeds registry metadata size".into())
+        })?;
         if u64::try_from(bytes.len()).ok() != Some(descriptor.size_bytes) {
             return Err(ClientError::ContentMismatch(
                 "snapshot size does not match registry metadata".to_owned(),
