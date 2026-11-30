@@ -57,12 +57,28 @@ jobs:
           bun run docs:build
           cd docs
           node scripts/prepare-prebuilt.mjs
-      - name: Deploy production site
-        if: >-
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          github.ref == 'refs/heads/main'
-        # Run the Vercel CLI from repo root (its configured root may be a subfolder).
-        working-directory: .
+          tar -C .vercel -czf "$RUNNER_TEMP/denju-docs.tar.gz" output
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: denju-docs-${{ github.sha }}
+          path: ${{ runner.temp }}/denju-docs.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: denju-docs-${{ github.sha }}
+          path: ${{ runner.temp }}/docs-release
+      - name: Publish verified static artifact
         env:
           # Separate from registry releases, which retain secrets.VERCEL_TOKEN.
           VERCEL_TOKEN: ${{ secrets.VERCEL_DOCS_TOKEN }}
@@ -73,10 +89,18 @@ jobs:
           set -euo pipefail
           test -n "$VERCEL_TOKEN" && test -n "$VERCEL_ORG_ID" && test -n "$VERCEL_PROJECT_ID"
           mkdir -p .vercel
-          mv docs/.vercel/output .vercel/output
-          author=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.author.login // empty')
-          test -n "$author"
+          tar -C .vercel -xzf "$RUNNER_TEMP/docs-release/denju-docs.tar.gz"
+          test -f .vercel/output/static/index.html
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA")
+          test "$(jq -r .sha <<<"$commit")" = "$GITHUB_SHA"
           npx --yes vercel@65.1.0 deploy --prebuilt --prod --yes --non-interactive \
-            --meta "githubCommitAuthorLogin=$author" \
+            --meta "githubCommitAuthorLogin=$(jq -er .author.login <<<"$commit")" \
+            --meta "githubCommitAuthorName=$(jq -er .commit.author.name <<<"$commit")" \
+            --meta "githubCommitAuthorEmail=$(jq -er .commit.author.email <<<"$commit")" \
+            --meta "githubCommitOrg=$GITHUB_REPOSITORY_OWNER" \
+            --meta "githubCommitRepo=${GITHUB_REPOSITORY#*/}" \
+            --meta "githubCommitSha=$GITHUB_SHA" \
+            --meta "githubCommitRef=$GITHUB_REF_NAME" \
             --meta "githubCommitRepoId=$GITHUB_REPOSITORY_ID" \
-            --meta "githubRepoId=$GITHUB_REPOSITORY_ID"
+            --meta "githubRepoId=$GITHUB_REPOSITORY_ID" \
+            --meta "gitRemoteUrl=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
