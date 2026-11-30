@@ -46,11 +46,11 @@ jobs:
           printf 'FROM %s\n' "$image" > "$context/Dockerfile"
           jq -n --arg org "$VERCEL_ORG_ID" --arg project "$VERCEL_PROJECT_ID" '{orgId:$org,projectId:$project}' > "$context/.vercel/project.json"
           vc=(npx --yes vercel@65.1.0)
-          url="$("${vc[@]}" deploy "$context" --prod --skip-domain --yes --scope "$VERCEL_ORG_ID" --json | jq -er '.deployment.url')"
+          url="$("${vc[@]}" deploy "$context" --prod --skip-domain --yes --json | jq -er '.deployment.url')"
           cd "$context"
-          "${vc[@]}" curl /health/ready --deployment "$url" --scope "$VERCEL_ORG_ID" -- --fail --silent --show-error
-          "${vc[@]}" promote "$url" --yes --scope "$VERCEL_ORG_ID"
-          expected="$("${vc[@]}" inspect "$url" --json --scope "$VERCEL_ORG_ID" | jq -er '.id')"
-          live="$("${vc[@]}" inspect "$VERCEL_REGISTRY_ORIGIN" --json --scope "$VERCEL_ORG_ID" | jq -er '.id')"
+          "${vc[@]}" curl /health/ready --deployment "$url" -- --fail --silent --show-error
+          "${vc[@]}" promote "$url" --yes
+          expected="$("${vc[@]}" inspect "$url" --json | jq -er '.id')"
+          live="$("${vc[@]}" inspect "$VERCEL_REGISTRY_ORIGIN" --json | jq -er '.id')"
           test "$expected" = "$live"
           curl --fail --silent --show-error --retry 4 "${VERCEL_REGISTRY_ORIGIN%/}/health/ready"
