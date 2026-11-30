@@ -45,16 +45,33 @@ install -m 0755 "$tmp/locguard" "$HOME/.local/bin/locguard"
 rm -rf "$tmp"
 '''
 
+[[ensure]]
+# Container images for `just dev`, on every sandbox (not only ones made from
+# the base). Retries ride out Docker Hub TLS timeouts.
+name = "dev-images"
+requires = ["deploy/dev.compose.yml"]
+key_files = ["deploy/dev.compose.yml"]
+check = 'docker compose -f deploy/dev.compose.yml config --images | xargs docker image inspect >/dev/null 2>&1'
+run = '''
+set -uo pipefail
+for attempt in 1 2 3 4 5; do
+  docker compose -f deploy/dev.compose.yml pull --quiet && exit 0
+  echo "dev-images: pull attempt $attempt failed; retrying" >&2
+  sleep $((attempt * 5))
+done
+exit 1
+'''
+
 [base]
 # Warm every Cargo mode the Justfile uses (check, clippy, test) for the whole
-# workspace, and pre-pull the `just dev` containers, so a new sandbox only
-# compiles what changed since the base.
+# workspace, so a new sandbox only
+# compiles what changed since the base. The dev images come from the
+# dev-images step.
 warm = '''
 set -euo pipefail
 cargo check --locked --workspace --all-targets
 cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --workspace --no-run
-docker compose -f deploy/dev.compose.yml pull --quiet
 '''
 stale_inputs = ["Cargo.lock", "rust-toolchain.toml", "bun.lock", "package.json", "deploy/dev.compose.yml", "boatparty.toml"]
 auto_refresh = true
