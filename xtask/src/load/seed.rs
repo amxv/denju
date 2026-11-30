@@ -32,8 +32,8 @@ pub(super) async fn seed_public_catalog(
                 executable: false,
             },
         ];
-        let snapshot = build_package_snapshot(&name, &entries)
-            .map_err(|error| error.to_string())?;
+        let snapshot =
+            build_package_snapshot(&name, &entries).map_err(|error| error.to_string())?;
         let detail = registry
             .seed_public_skill(owner, &snapshot, &entries)
             .await
