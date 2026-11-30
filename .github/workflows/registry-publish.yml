@@ -1,0 +1,54 @@
+name: Publish tested registry image
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full Git commit built and smoke-tested on Boat
+        required: true
+        type: string
+      checksum:
+        description: SHA-256 of the compressed Docker archive
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+  actions: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and publish the Boat image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          CHECKSUM: ${{ inputs.checksum }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
+          git merge-base --is-ancestor "$REVISION" HEAD
+          tag="registry-transfer-$REVISION"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/denju-server:git-$REVISION"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          gh release download "$tag" --pattern registry.tar.gz --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          printf '%s  registry.tar.gz\n' "$CHECKSUM" | sha256sum --check -
+          docker load --input registry.tar.gz
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$REVISION"
+          printf %s "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          digest="$(docker image inspect "$image" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+            awk -F@ -v repo="${image%:*}" '$1 == repo {print $2; exit}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh workflow run registry-deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f digest="$digest"
+          echo "Dispatched registry deployment for \`$digest\`." >> "$GITHUB_STEP_SUMMARY"
