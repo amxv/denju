@@ -49,7 +49,9 @@ impl RegistryClient {
         if !matches!(origin.scheme(), "http" | "https") || origin.cannot_be_a_base() {
             return Err(ClientError::InvalidRegistryOrigin(origin.to_string()));
         }
-        let mut builder = Client::builder();
+        let mut builder = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(60));
         // Loopback registries are the supported development boundary and must not escape through
         // ambient HTTP(S) proxy configuration. Skipping proxy discovery also keeps local CLI
         // operations representative of the registry itself rather than host proxy setup.
@@ -81,11 +83,28 @@ impl RegistryClient {
     }
 
     pub async fn sync_generation(&self, personal: bool) -> Result<String, ClientError> {
-        if personal {
-            self.authenticated_get_json("v1/sync/account-generation")
-                .await
+        let request = if personal {
+            self.with_auth(self.http.get(self.endpoint("v1/sync/account-generation")?))?
         } else {
-            self.get_json("v1/sync/public-generation").await
+            self.http.get(self.endpoint("v1/sync/public-generation")?)
+        };
+        let response = request
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        let value = bounded_body(response, 1024)
+            .await?
+            .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
+        match value {
+            Some(stamp) if stamp.len() == 64 && stamp.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Ok(stamp)
+            }
+            _ => Err(ClientError::ContentMismatch(
+                "invalid registry generation".into(),
+            )),
         }
     }
 
@@ -821,17 +840,7 @@ where
         return response.json::<T>().await.map_err(ClientError::Http);
     }
 
-    let api_error = response.json::<ApiError>().await.ok();
-    if let Some(api_error) = api_error {
-        return Err(ClientError::Registry(api_error));
-    }
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        Err(ClientError::Unavailable(
-            "registry is temporarily unavailable".to_owned(),
-        ))
-    } else {
-        Err(ClientError::UnexpectedStatus(status))
-    }
+    Err(response_error(response).await)
 }
 
 async fn decode_empty_response(response: reqwest::Response) -> Result<(), ClientError> {
@@ -839,15 +848,34 @@ async fn decode_empty_response(response: reqwest::Response) -> Result<(), Client
     if status.is_success() {
         return Ok(());
     }
-    let api_error = response.json::<ApiError>().await.ok();
-    if let Some(api_error) = api_error {
-        Err(ClientError::Registry(api_error))
-    } else if status == StatusCode::SERVICE_UNAVAILABLE {
-        Err(ClientError::Unavailable(
-            "registry is temporarily unavailable".to_owned(),
-        ))
-    } else {
-        Err(ClientError::UnexpectedStatus(status))
+    Err(response_error(response).await)
+}
+
+async fn bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, ClientError> {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
+async fn response_error(response: reqwest::Response) -> ClientError {
+    let status = response.status();
+    match bounded_body(response, 16 * 1024).await {
+        Ok(Some(bytes)) => serde_json::from_slice::<ApiError>(&bytes)
+            .map(ClientError::Registry)
+            .unwrap_or(ClientError::UnexpectedStatus(status)),
+        Ok(None) => ClientError::UnexpectedStatus(status),
+        Err(e) => e,
     }
 }
 

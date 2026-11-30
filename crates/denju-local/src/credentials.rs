@@ -4,7 +4,10 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     str::FromStr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use keyring_core::Entry;
@@ -18,6 +21,7 @@ const KEYRING_SERVICE: &str = "denju";
 const KEYRING_INSTALL_USER: &str = "installation";
 const KEYRING_SESSION_USER: &str = "session";
 static CREDENTIAL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static NATIVE_STORE_READY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct InstallCredential([u8; 32]);
@@ -201,13 +205,7 @@ impl CredentialManager {
     ) -> Result<(), CredentialError> {
         let _guard = credential_lock()?;
         match backend {
-            CredentialBackend::OsNative => {
-                configure_native_store()?;
-                match Entry::new(KEYRING_SERVICE, KEYRING_SESSION_USER)?.delete_credential() {
-                    Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-                    Err(error) => Err(error.into()),
-                }
-            }
+            CredentialBackend::OsNative => delete_native(KEYRING_SESSION_USER),
             CredentialBackend::File => match fs::remove_file(session_credential_file(paths)) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -222,13 +220,7 @@ impl CredentialManager {
     ) -> Result<(), CredentialError> {
         let _guard = credential_lock()?;
         match backend {
-            CredentialBackend::OsNative => {
-                configure_native_store()?;
-                match Entry::new(KEYRING_SERVICE, KEYRING_INSTALL_USER)?.delete_credential() {
-                    Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-                    Err(error) => Err(error.into()),
-                }
-            }
+            CredentialBackend::OsNative => delete_native(KEYRING_INSTALL_USER),
             CredentialBackend::File => match fs::remove_file(credential_file(paths)) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -254,17 +246,41 @@ fn credential_lock() -> Result<std::sync::MutexGuard<'static, ()>, CredentialErr
 }
 
 fn store_native(user: &str, secret: &[u8]) -> Result<(), CredentialError> {
-    configure_native_store()?;
-    Entry::new(KEYRING_SERVICE, user)?.set_secret(secret)?;
-    Ok(())
+    with_native_entry(user, |entry| entry.set_secret(secret))
 }
 
 fn load_native(user: &str) -> Result<[u8; 32], CredentialError> {
-    configure_native_store()?;
-    let bytes = Entry::new(KEYRING_SERVICE, user)?.get_secret()?;
+    let bytes = with_native_entry(user, |entry| entry.get_secret())?;
     bytes
         .try_into()
         .map_err(|_| CredentialError::InvalidCredentialLength)
+}
+
+fn delete_native(user: &str) -> Result<(), CredentialError> {
+    with_native_entry(user, |entry| match entry.delete_credential() {
+        Err(keyring_core::Error::NoEntry) => Ok(()),
+        result => result,
+    })
+}
+
+// All callers hold the credential lock. Reuse the store, but reconstruct it on
+// the next operation if the native service has failed or been restarted.
+fn with_native_entry<T>(
+    user: &str,
+    op: impl FnOnce(Entry) -> Result<T, keyring_core::Error>,
+) -> Result<T, CredentialError> {
+    if !NATIVE_STORE_READY.load(Ordering::Relaxed) {
+        configure_native_store()?;
+        NATIVE_STORE_READY.store(true, Ordering::Relaxed);
+    }
+    let result = Entry::new(KEYRING_SERVICE, user).and_then(op);
+    if result
+        .as_ref()
+        .is_err_and(|e| !matches!(e, keyring_core::Error::NoEntry))
+    {
+        NATIVE_STORE_READY.store(false, Ordering::Relaxed);
+    }
+    Ok(result?)
 }
 
 fn configure_native_store() -> Result<(), CredentialError> {

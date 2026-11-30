@@ -3,7 +3,7 @@ use std::{
     path::Path,
     process::ExitCode,
     str::FromStr,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use denju_client::RegistryClient;
@@ -12,7 +12,7 @@ use denju_local::{
     BootstrapJournal, BootstrapJournalPayload, CredentialBackend, CredentialManager, HarnessConfig,
     InstallCredential, InstallationRecord, JournalState, LocalDatabase, LocalPaths,
     ResolvedHarnessRoots, ServiceInstallMode, ServiceManager, ServiceStatus, WorkspaceStatus,
-    WorkspaceWatcher, detect_unmanaged_skills, ensure_local_layout, prepare_harness_roots,
+    detect_unmanaged_skills, ensure_local_layout, prepare_harness_roots,
     reconcile_harness_projections, recover_local_lifecycle, remove_old_codex_projection,
     resolve_harness_roots, verify_native_directory_links,
 };
@@ -48,20 +48,6 @@ pub struct DoctorOutcome {
     pub registry: String,
     pub repaired: Vec<String>,
     pub issues: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct DaemonHealthSnapshot {
-    version: u32,
-    updated_at_unix_ms: i64,
-    iterations: u64,
-    watcher_mode: &'static str,
-    last_scan_full_hash: bool,
-    full_hash_scans_total: u64,
-    capture_errors_total: u64,
-    remote_sync_errors_total: u64,
-    last_capture_duration_ms: u64,
-    last_remote_sync_duration_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -373,143 +359,13 @@ pub async fn daemon() -> Result<ExitCode, RuntimeError> {
 
     fs::write(paths.run.join("daemon.pid"), std::process::id().to_string()).map_err(local_error)?;
     let _guard = RunFileGuard(paths.run.join("daemon.pid"));
-    let mut watcher = WorkspaceWatcher::start(&paths).ok();
-    let mut force_full_hash = false;
-    let mut polling_ticks = 0_u8;
-    let mut iterations = 0_u64;
-    let mut full_hash_scans = 0_u64;
-    let mut capture_errors = 0_u64;
-    let mut remote_sync_errors = 0_u64;
-    let mut next_remote = Instant::now();
-    let mut retry_delay = Duration::ZERO;
-    let mut last_generation = None;
-    let mut full_refresh = Instant::now();
-    let mut inspect_subscriptions = true;
-    let mut needs_upload = false;
-    loop {
-        db.quick_check().await.map_err(local_error)?;
-        recover_local_lifecycle(&paths, &db, &roots)
-            .await
-            .map_err(local_error)?;
+    if daemon_once() {
         fs::write(paths.run.join("daemon.health"), now_unix_ms().to_string())
             .map_err(local_error)?;
-        if daemon_once() {
-            return Ok(ExitCode::SUCCESS);
-        }
-        // Filesystem notifications are only latency hints. This bounded scan is the
-        // authoritative fallback and also lets valid owned edits become durable local
-        // revisions while the registry is temporarily unavailable.
-        let scan_full_hash = force_full_hash;
-        if inspect_subscriptions || scan_full_hash {
-            match crate::forks::protect_subscription_edits(&paths, &db, &roots).await {
-                Ok((count, _)) => needs_upload |= count > 0,
-                Err(_) => capture_errors = capture_errors.saturating_add(1),
-            }
-            match crate::forks::protect_enforced_pack_edits(&paths, &db, &roots).await {
-                Ok(count) => needs_upload |= count > 0,
-                Err(_) => capture_errors = capture_errors.saturating_add(1),
-            }
-        }
-        inspect_subscriptions = false;
-        full_hash_scans = full_hash_scans.saturating_add(u64::from(scan_full_hash));
-        let capture_started = Instant::now();
-        let captured =
-            match crate::workspace::capture_local_edits(&paths, &db, scan_full_hash).await {
-                Ok((pass, _)) => pass.queued > 0,
-                Err(_) => {
-                    capture_errors = capture_errors.saturating_add(1);
-                    false
-                }
-            };
-        let capture_duration_ms = duration_millis(capture_started.elapsed());
-        // Remote synchronization is opportunistic background work. The daemon stays alive
-        // through registry/network outages; the foreground `denju sync` path surfaces them.
-        let remote_sync_started = Instant::now();
-        needs_upload |= captured;
-        if Instant::now() >= next_remote || (needs_upload && retry_delay.is_zero()) {
-            let result: Result<(), RuntimeError> = async {
-                let client = crate::context::authenticated_registry_client(&paths, &db).await?;
-                let personal = db
-                    .identity()
-                    .await
-                    .map_err(local_error)?
-                    .is_some_and(|i| i.session_backend.is_some());
-                let generation = client
-                    .sync_generation(personal)
-                    .await
-                    .map_err(registry_error)?;
-                if needs_upload
-                    || db.has_queued_upload().await.map_err(local_error)?
-                    || full_refresh <= Instant::now()
-                    || last_generation.as_ref() != Some(&(personal, generation.clone()))
-                {
-                    crate::proposals::sync_once().await?;
-                    last_generation = Some((personal, generation));
-                    full_refresh = Instant::now() + Duration::from_secs(86_400);
-                    needs_upload = false;
-                }
-                Ok(())
-            }
-            .await;
-            let delay = if result.is_err() {
-                remote_sync_errors = remote_sync_errors.saturating_add(1);
-                retry_delay =
-                    (retry_delay * 2).clamp(Duration::from_secs(30), Duration::from_secs(3600));
-                retry_delay
-            } else {
-                retry_delay = Duration::ZERO;
-                Duration::from_secs(900)
-            };
-            let jitter = Duration::from_secs(rand::random::<u64>() % (delay.as_secs() / 10 + 1));
-            next_remote = Instant::now() + delay + jitter;
-        }
-        let remote_sync_duration_ms = duration_millis(remote_sync_started.elapsed());
-        iterations = iterations.saturating_add(1);
-        write_daemon_health(
-            &paths,
-            &DaemonHealthSnapshot {
-                version: 1,
-                updated_at_unix_ms: now_unix_ms(),
-                iterations,
-                watcher_mode: if watcher.is_some() {
-                    "native"
-                } else {
-                    "polling"
-                },
-                last_scan_full_hash: scan_full_hash,
-                full_hash_scans_total: full_hash_scans,
-                capture_errors_total: capture_errors,
-                remote_sync_errors_total: remote_sync_errors,
-                last_capture_duration_ms: capture_duration_ms,
-                last_remote_sync_duration_ms: remote_sync_duration_ms,
-            },
-        )?;
-        if let Some(native) = watcher.as_mut() {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
-                hint = native.changed() => {
-                    inspect_subscriptions = true;
-                    // Collapse editor temp-file/write/rename bursts into one coherent scan.
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    force_full_hash = native.drain_full_scan_hint(hint);
-                }
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                    polling_ticks = polling_ticks.wrapping_add(1);
-                    // Low-frequency content verification catches timestamp-preserving writes
-                    // and any missed native events without making every poll rehash the tree.
-                    force_full_hash = polling_ticks.is_multiple_of(30);
-                }
-            }
-        } else {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
-                _ = tokio::time::sleep(Duration::from_secs(10)) => {
-                    polling_ticks = polling_ticks.wrapping_add(1);
-                    force_full_hash = polling_ticks.is_multiple_of(30);
-                }
-            }
-        }
+        return Ok(ExitCode::SUCCESS);
     }
+    crate::daemon::run(&paths, &db, &roots).await?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn resume_bootstrap(
@@ -841,21 +697,6 @@ fn now_unix_ms() -> i64 {
         .unwrap_or_default()
         .as_millis();
     i64::try_from(millis).unwrap_or(i64::MAX)
-}
-
-fn duration_millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn write_daemon_health(
-    paths: &LocalPaths,
-    snapshot: &DaemonHealthSnapshot,
-) -> Result<(), RuntimeError> {
-    let bytes = serde_json::to_vec(snapshot)
-        .map_err(|error| RuntimeError::new(CliErrorCode::Internal, error.to_string()))?;
-    let temporary = paths.run.join("daemon.metrics.json.tmp");
-    fs::write(&temporary, bytes).map_err(local_error)?;
-    fs::rename(temporary, paths.run.join("daemon.metrics.json")).map_err(local_error)
 }
 
 fn force_file_credentials() -> bool {

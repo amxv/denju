@@ -47,6 +47,12 @@ Atomic local generations trade a little temporary disk space for a much better c
 
 ## Measured in the repository
 
+### Daemon outage testing
+
+`scripts/daemon_soak.py <denju-binary>` starts a loopback registry and a daemon under a disposable marked test home. The default run exercises 500 failed generation checks on an accelerated clock, watcher churn, timed full-content verification, successful reconnection, an identity switch, and a local edit during a slow authentication failure. Pass `--failures 2000` for a longer run. The test measures the daemon from outside the process and checks its diagnostic output for sensitive text.
+
+On the Linux test sandbox, v0.3.8 issued 521 full reconciliation requests during a 315-second outage with filesystem activity. The unreleased 0.4.0 candidate made four generation checks. Both stopped reporting local capture progress while a slow request was pending. In the 0.4.1 accelerated 500-failure test, local capture continued, seven threads and 15 descriptors stayed steady, and the measured steady-state RSS range was 20 KiB. These fixture measurements did not identify a long-term retained-allocation source in native credential services.
+
 The repository includes an explicit release-mode load/stateless harness:
 
 ```bash

@@ -8,7 +8,9 @@ summary: New CLI capabilities, synchronization behavior, projection changes, upg
 
 This changelog tracks code and product changes in Denju. It intentionally skips docs-site-only updates.
 
-## 0.4.0 (2026-11-30)
+## 0.4.1 (2026-11-30)
+
+- The daemon keeps capturing local edits during registry outages, schedules full content verification by elapsed time, and reports retry and process health without recording credential or server error text.
 
 - Skills distribute `SKILL.md` and individually declared files, including source, images, Office templates, PDFs, and audio. Use `denju import --dry-run` to review a package before import.
 - Idle clients use periodic generation checks. Local edits and explicit sync can trigger updates immediately.

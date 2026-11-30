@@ -2,6 +2,7 @@ use denju_core::OperationId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct InstallationRecord {
     pub registry_origin: String,
     pub installation_id: String,

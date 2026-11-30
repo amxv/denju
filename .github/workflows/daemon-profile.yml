@@ -1,0 +1,37 @@
+name: Native daemon profile
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Published baseline tag to profile on the same runner (optional)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build native daemon
+        run: cargo build --locked --release -p denju
+      - name: Profile previous published daemon
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline != ''
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          dir=$(mktemp -d)
+          asset=denju_darwin_arm64
+          digest=$(gh release view "$BASELINE" --json assets --jq '.assets[] | select(.name=="denju_darwin_arm64") | .digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download "$BASELINE" --pattern "$asset" --dir "$dir"
+          (cd "$dir" && printf '%s  %s\n' "${digest#sha256:}" "$asset" | shasum -a 256 --check)
+          chmod 700 "$dir/$asset"
+          python3 scripts/daemon_soak.py "$dir/$asset" --baseline
+      - name: Test outage, memory stability and recovery
+        run: python3 scripts/daemon_soak.py target/release/denju

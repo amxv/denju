@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::setup::{RuntimeError, prepare_current_harness_roots};
 
+#[derive(Clone)]
 pub(crate) struct InstalledContext {
     pub(crate) paths: LocalPaths,
     pub(crate) db: LocalDatabase,
@@ -93,6 +94,18 @@ pub(crate) async fn installed_context(
     } else {
         RegistryClient::new(origin).map_err(client_error)?
     };
+    let roots = prepare_current_harness_roots(&paths, &db).await?;
+    context_with_client(paths, db, roots, client, &installation, authenticated).await
+}
+
+pub(crate) async fn context_with_client(
+    paths: LocalPaths,
+    db: LocalDatabase,
+    roots: ResolvedHarnessRoots,
+    client: RegistryClient,
+    installation: &InstallationRecord,
+    authenticated: bool,
+) -> Result<InstalledContext, RuntimeError> {
     let now = now_unix_ms();
     let cached = db
         .cached_capabilities(installation.registry_origin.clone(), now - 86_400_000)
@@ -136,7 +149,6 @@ pub(crate) async fn installed_context(
         .await
         .map_err(local_error)?;
     }
-    let roots = prepare_current_harness_roots(&paths, &db).await?;
     Ok(InstalledContext {
         paths,
         db,
@@ -181,7 +193,19 @@ async fn load_active_bearer(
     db: &LocalDatabase,
     installation: &InstallationRecord,
 ) -> Result<String, RuntimeError> {
-    if let Some(identity) = db.identity().await.map_err(local_error)? {
+    bearer_for_identity(
+        paths,
+        installation,
+        db.identity().await.map_err(local_error)?.as_ref(),
+    )
+}
+
+pub(crate) fn bearer_for_identity(
+    paths: &LocalPaths,
+    installation: &InstallationRecord,
+    identity: Option<&IdentityRecord>,
+) -> Result<String, RuntimeError> {
+    if let Some(identity) = identity {
         let backend_name = identity.session_backend.as_deref().ok_or_else(|| {
             RuntimeError::new(
                 CliErrorCode::CredentialUnavailable,
@@ -205,6 +229,23 @@ async fn load_active_bearer(
 
 pub(crate) fn client_error(error: ClientError) -> RuntimeError {
     match &error {
+        ClientError::UnexpectedStatus(status) if matches!(status.as_u16(), 401 | 403) => {
+            RuntimeError::new(
+                CliErrorCode::CredentialUnavailable,
+                "registry rejected the credential",
+            )
+        }
+        ClientError::UnexpectedStatus(status) if status.as_u16() == 404 => {
+            RuntimeError::new(CliErrorCode::NotFound, "registry endpoint was not found")
+        }
+        ClientError::UnexpectedStatus(status)
+            if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) =>
+        {
+            RuntimeError::new(
+                CliErrorCode::InvalidArguments,
+                format!("registry returned HTTP {status}"),
+            )
+        }
         ClientError::Registry(api) if api.code == ApiErrorCode::NotFound => {
             RuntimeError::new(CliErrorCode::NotFound, api.message.clone())
         }

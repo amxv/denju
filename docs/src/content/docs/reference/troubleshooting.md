@@ -35,6 +35,12 @@ An existing installation is intentionally bound to one registry in v1.
 
 Check network reachability and the registry's readiness endpoint. Your owned valid local edits remain queued; Denju does not discard them because the server is offline.
 
+The daemon checks local changes independently of registry requests. A filesystem event can trigger a capture after a short debounce. A ten-second scan covers missed events, and full content verification has its own five-minute deadline.
+
+Transient registry failures retry with exponential backoff and jitter, starting near 30 seconds. Set `DENJU_DAEMON_MAX_BACKOFF_SECONDS` in the daemon process environment to change the one-hour maximum (accepted range 30 through 86,400 seconds). Credential, configuration, and content errors use the long retry interval. Changing the session or registry invalidates the cached client and triggers a fresh attempt. A successful check resets the failure count.
+
+`~/.denju/run/daemon.metrics.json` records the last local capture time in `updated_at_unix_ms`, the last full verification, consecutive remote failures, a fixed error category and timestamp, the next retry time, and the latest successful remote check. Its `process` section samples resident memory, virtual memory, thread count, and available descriptor or handle counts about once a minute. Unavailable measurements are null. Use `denju login` for a rejected session and `denju doctor` to check the registry configuration.
+
 When connectivity returns:
 
 ```bash

@@ -149,6 +149,13 @@ pub(crate) async fn sync_once() -> Result<SyncOutcome, RuntimeError> {
         return Ok(outcome);
     }
     let context = installed_context(true).await?;
+    refresh_after_sync(&context).await?;
+    Ok(outcome)
+}
+
+pub(crate) async fn refresh_after_sync(
+    context: &crate::context::InstalledContext,
+) -> Result<(), RuntimeError> {
     let owned_resource_ids = context
         .db
         .owned_skills()
@@ -165,7 +172,7 @@ pub(crate) async fn sync_once() -> Result<SyncOutcome, RuntimeError> {
             crate::fork_sync::sync(&proposal.source_locator).await?;
         }
     }
-    Ok(outcome)
+    Ok(())
 }
 
 fn new_operation() -> Result<OperationId, RuntimeError> {

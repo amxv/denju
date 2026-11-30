@@ -1,5 +1,6 @@
 mod commands;
 mod context;
+mod daemon;
 mod discovery;
 mod fork_ops;
 mod fork_resolve;

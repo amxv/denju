@@ -60,16 +60,9 @@ impl WorkspaceWatcher {
         })
     }
 
-    pub async fn changed(&mut self) -> bool {
-        self.receiver.recv().await.unwrap_or(true)
-            || self.force_full_scan.swap(false, Ordering::AcqRel)
-    }
-
-    pub fn drain_full_scan_hint(&mut self, mut full_scan: bool) -> bool {
-        while let Ok(hint) = self.receiver.try_recv() {
-            full_scan |= hint;
-        }
-        full_scan || self.force_full_scan.swap(false, Ordering::AcqRel)
+    pub async fn changed(&mut self) -> Option<bool> {
+        let hint = self.receiver.recv().await?;
+        Some(hint | self.force_full_scan.swap(false, Ordering::AcqRel))
     }
 }
 

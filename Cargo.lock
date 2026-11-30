@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "denju"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "denju-client",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "denju-client"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "denju-core",
  "denju-wire",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "denju-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hex",
  "proptest",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "denju-local"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "apple-native-keyring-store",
  "denju-core",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "denju-registry"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "argon2",
  "aws-credential-types",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "denju-server"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "axum",
  "clap",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "denju-sync"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "denju-core",
  "proptest",
@@ -1190,11 +1190,11 @@ dependencies = [
 
 [[package]]
 name = "denju-testkit"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "denju-wire"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "denju-core",
  "hex",
@@ -4397,7 +4397,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "denju-core",
  "denju-registry",

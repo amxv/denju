@@ -8,7 +8,7 @@ on:
       version:
         description: Release-like version used only for the non-publishing dry run
         required: true
-        default: 0.4.0-dry-run
+        default: 0.4.1-dry-run
 
 permissions:
   contents: write
@@ -71,6 +71,9 @@ jobs:
           ACTUAL_VERSION=$("target/release/denju${EXT}" --version)
           test "$ACTUAL_VERSION" = "denju $DENJU_BUILD_VERSION"
           cp "target/release/denju${EXT}" "dist/denju_${{ matrix.os }}_${{ matrix.arch }}${EXT}"
+      - name: Exercise native macOS daemon outage and recovery
+        if: matrix.os == 'darwin' && matrix.arch == 'arm64'
+        run: python3 scripts/daemon_soak.py target/release/denju
       - uses: actions/upload-artifact@v4
         with:
           name: denju-${{ matrix.os }}-${{ matrix.arch }}

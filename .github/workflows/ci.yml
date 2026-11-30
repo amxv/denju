@@ -23,3 +23,7 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Check workspace
         run: cargo xtask check
+      - name: Exercise daemon outage and recovery
+        run: |
+          cargo build --locked -p denju
+          python3 scripts/daemon_soak.py target/debug/denju
