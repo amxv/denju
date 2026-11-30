@@ -4,7 +4,7 @@ FROM rust:bookworm AS build
 
 WORKDIR /src
 ARG TARGETPLATFORM
-ARG DENJU_BUILD_VERSION=0.3.8
+ARG DENJU_BUILD_VERSION=0.4.0
 COPY . .
 RUN --mount=type=cache,id=denju-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=denju-target-${TARGETPLATFORM},target=/src/target,sharing=locked \

@@ -8,6 +8,13 @@ summary: New CLI capabilities, synchronization behavior, projection changes, upg
 
 This changelog tracks code and product changes in Denju. It intentionally skips docs-site-only updates.
 
+## 0.4.0 (2026-11-30)
+
+- Skills distribute `SKILL.md` and individually declared files, including source, images, Office templates, PDFs, and audio. Use `denju import --dry-run` to review a package before import.
+- Idle clients use periodic generation checks. Local edits and explicit sync can trigger updates immediately.
+- Status reads locally cached fork information. Unsent drafts can share a remote checkpoint, while published releases retain their revision identity.
+- The registry uses bounded storage cleanup and lighter database and object-transfer paths. Existing multi-file workspaces require file review before publishing.
+
 ## 0.3.8 — 2026-08-27
 
 - Fixed renaming team-owned skills in cases where Denju could resolve the owner incorrectly.

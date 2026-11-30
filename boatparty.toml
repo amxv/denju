@@ -25,6 +25,11 @@ script = "just"
 PATH = "/home/user/.local/bin:$PATH"
 
 [[ensure]]
+# Release workspaces contain the installer for the version being built.
+name = "bun-install"
+run = "bun install --frozen-lockfile --ignore-scripts"
+
+[[ensure]]
 # Developer CLIs the Justfile and AGENTS.md expect, pinned. Bump a version
 # here, then `boatparty base build`.
 name = "dev-tools"
