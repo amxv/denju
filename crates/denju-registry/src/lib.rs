@@ -252,12 +252,12 @@ impl Registry {
     }
 
     pub async fn validate_schema(&self) -> Result<(), RegistryError> {
-        let version = sqlx::query_scalar::<_, i64>(
-            "SELECT version FROM _sqlx_migrations WHERE success = true ORDER BY version DESC LIMIT 1",
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-        if version != Some(EXPECTED_SCHEMA_VERSION) {
+        let (version, has_required, compatible): (Option<i64>, bool, bool) = sqlx::query_as(
+            "SELECT max(version), COALESCE(bool_or(version=$1 AND success),false),
+                    COALESCE(bool_and(success AND (version <= $1 OR description LIKE 'compatible %')),false)
+             FROM _sqlx_migrations",
+        ).bind(EXPECTED_SCHEMA_VERSION).fetch_one(&self.pool).await?;
+        if !has_required || !compatible {
             return Err(RegistryError::SchemaOutOfDate(version));
         }
         Ok(())
