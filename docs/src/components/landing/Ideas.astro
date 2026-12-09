@@ -1,0 +1,127 @@
+---
+// The ideas behind Denju, one quiet visual each. Styles: styles/landing-ideas.css.
+---
+
+<div class="dj-ideas">
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>01 · Why</small>
+      <h2>Folders drift.<br />Relationships don't.</h2>
+      <p>Skills are plain directories, so copies multiply and fall out of date. Denju replaces copies with one relationship that keeps every one of them true.</p>
+      <a href="/docs/start/what-is-denju">What is Denju →</a>
+    </div>
+    <div class="dj-idea__art dj-drift" aria-hidden="true">
+      <ul class="dj-drift__before">
+        <li><code>review/</code><b>v4</b></li>
+        <li><code>review/</code><b class="is-off">v3</b></li>
+        <li><code>review-copy/</code><b class="is-off">?</b></li>
+      </ul>
+      <span class="dj-arrow">→</span>
+      <div class="dj-drift__after">
+        <code>@alice/review</code>
+        <span><i></i><i></i><i></i></span>
+        <small>three copies, one truth</small>
+      </div>
+    </div>
+  </section>
+
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>02 · Versions</small>
+      <h2>Follow latest,<br />or stand still.</h2>
+      <p>Releases are immutable and numbered. A subscription moves with the publisher by default, or stays pinned exactly where you put it.</p>
+      <a href="/docs/guides/discover-and-subscribe#pin-an-exact-release">Subscriptions and pins →</a>
+    </div>
+    <div class="dj-idea__art dj-track" aria-hidden="true">
+      <div class="dj-track__line">
+        <span>v1</span><span>v2</span><span class="is-pin">v3</span><span class="is-latest">v4</span>
+      </div>
+      <div class="dj-track__legend">
+        <span><i class="is-latest"></i>you · follow latest</span>
+        <span><i class="is-pin"></i>teammate · pinned v3</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>03 · Sharing</small>
+      <h2>Share with one person,<br />not the internet.</h2>
+      <p>Grant one user access. If they subscribe, their copy follows your saved changes, and the skill never appears in the public catalog.</p>
+      <a href="/docs/guides/forks-and-proposals#share-a-private-skill">Private sharing →</a>
+    </div>
+    <div class="dj-idea__art dj-share" aria-hidden="true">
+      <div class="dj-person"><b>A</b><small>alice · owner</small></div>
+      <div class="dj-share__link"><code>denju share</code><span></span><small>private</small></div>
+      <div class="dj-person"><b>B</b><small>bob · opts in</small></div>
+    </div>
+  </section>
+
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>04 · Editing</small>
+      <h2>Edit anything.<br />Lose nothing.</h2>
+      <p>Change a skill you subscribe to and it quietly becomes your fork. Pull upstream when you choose, and propose your version back when it's ready.</p>
+      <a href="/docs/guides/forks-and-proposals">Forks and proposals →</a>
+    </div>
+    <ol class="dj-idea__art dj-steps" aria-hidden="true">
+      <li><b>Edit</b><small>in the folder your agent uses</small></li>
+      <li><b>Fork</b><small>your work, preserved</small></li>
+      <li><b>Propose</b><small>send it upstream</small></li>
+    </ol>
+  </section>
+
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>05 · Offline</small>
+      <h2>Go offline.<br />Catch up to now.</h2>
+      <p>Edits queue locally. On reconnect Denju compares current state instead of replaying history: clean edits merge, real conflicts keep both sides.</p>
+      <a href="/docs/guides/sync-and-conflicts">Sync and conflicts →</a>
+    </div>
+    <div class="dj-idea__art dj-offline" aria-hidden="true">
+      <div class="dj-offline__row">
+        <span class="dj-offline__dot"></span>
+        <span class="dj-offline__gap"><em>offline · 3 saves queued</em></span>
+        <span class="dj-offline__dot is-on"></span>
+      </div>
+      <div class="dj-offline__labels"><small>tuesday</small><small>thursday · current</small></div>
+    </div>
+  </section>
+
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>06 · Trust</small>
+      <h2>Honest about<br />what it checks.</h2>
+      <p>Denju verifies access, structure, and content hashes before an update appears. Subscribing to someone's instructions is still your call.</p>
+      <a href="/docs/guides/trust-and-safety">Trust and safety →</a>
+    </div>
+    <div class="dj-idea__art dj-trust" aria-hidden="true">
+      <ul>
+        <li class="is-yes">authorized access</li>
+        <li class="is-yes">skill structure</li>
+        <li class="is-yes">content hashes</li>
+        <li class="is-yes">complete before switch</li>
+      </ul>
+      <ul>
+        <li>malware scanning</li>
+        <li>secret scanning</li>
+        <li>runtime sandboxing</li>
+        <li>instruction quality</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="dj-idea shell">
+    <div class="dj-idea__copy">
+      <small>07 · Self-host</small>
+      <h2>Our registry,<br />or yours.</h2>
+      <p>The same open-source server runs on PostgreSQL and any S3-compatible store. Clients only change which origin they talk to.</p>
+      <a href="/docs/self-host/quickstart">Self-host Denju →</a>
+    </div>
+    <div class="dj-idea__art dj-stack" aria-hidden="true">
+      <code>denju-server</code>
+      <span class="dj-stack__fork"></span>
+      <div><span>PostgreSQL<small>accounts · skills · teams</small></span><span>S3 compatible<small>files · releases</small></span></div>
+    </div>
+  </section>
+</div>

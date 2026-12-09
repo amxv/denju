@@ -1,6 +1,7 @@
 ---
 import BaseLayout from "zuedocs/layouts/BaseLayout.astro";
 import { primaryNav, siteConfig } from "../data/docs";
+import Ideas from "../components/landing/Ideas.astro";
 import "../styles/landing.css";
 
 const devices = [
@@ -86,6 +87,8 @@ const principles = [
         </a>
       ))}
     </section>
+
+    <Ideas />
 
     <section class="dj-start shell">
       <div>

@@ -1,4 +1,5 @@
 @import url("https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Sans+JP:wght@500&display=swap");
+@import "./landing-ideas.css";
 
 body:has(.dj) {
   --page: #fafaf8;
