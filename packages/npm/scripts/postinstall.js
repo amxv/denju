@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 
 const pkg = require("../package.json");
 const owner = pkg.config.githubOwner;
@@ -12,7 +13,7 @@ const repo = pkg.config.githubRepo;
 const binaryName = pkg.config.binaryName;
 const manifestFormat = "denju-release-manifest-v1";
 const clientAssets = new Set([
-  "denju_darwin_amd64",
+  "denju_darwin_amd64", // retired: manifest format v1 still lists it
   "denju_darwin_arm64",
   "denju_linux_amd64",
   "denju_linux_arm64",
@@ -24,7 +25,14 @@ const platform = {
   linux: "linux",
   win32: "windows"
 }[process.platform];
-const arch = {
+// Node reports x64 when it runs under Rosetta, so ask for the chip itself.
+const x64OnMac = process.platform === "darwin" && process.arch === "x64";
+if (x64OnMac &&
+  spawnSync("/usr/sbin/sysctl", ["-n", "hw.optional.arm64"], { encoding: "utf8" }).stdout?.trim() !== "1") {
+  console.error("denju needs a Mac with Apple silicon.");
+  process.exit(1);
+}
+const arch = x64OnMac ? "arm64" : {
   x64: "amd64",
   arm64: "arm64"
 }[process.arch];

@@ -3,14 +3,18 @@ use std::{fs, path::Path};
 use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "denju-release-manifest-v1";
-pub(crate) const CLIENT_ASSETS: [&str; 6] = [
-    "denju_darwin_amd64",
+/// The client files that a release publishes.
+pub(crate) const CLIENT_ASSETS: [&str; 5] = [
     "denju_darwin_arm64",
     "denju_linux_amd64",
     "denju_linux_arm64",
     "denju_windows_amd64.exe",
     "denju_windows_arm64.exe",
 ];
+/// Manifest format v1 names six client files, and every installed copy and installer
+/// refuses a manifest that lacks one. Intel Macs no longer get a build, so their entry
+/// stays without content and no file is published for it.
+const RETIRED_ASSET: &str = "denju_darwin_amd64";
 
 pub(crate) fn run(root: &Path) -> Result<(), String> {
     let mut args = std::env::args().skip(2);
@@ -38,6 +42,7 @@ pub(crate) fn write_manifest(dist: &Path, version: &str) -> Result<(), String> {
         ));
     }
     let mut manifest = format!("format {FORMAT}\nversion {version}\n");
+    manifest.push_str(&format!("asset {RETIRED_ASSET} {} 0\n", "0".repeat(64)));
     let mut checksums = String::new();
     for name in CLIENT_ASSETS {
         let path = dist.join(name);
@@ -94,6 +99,9 @@ mod tests {
                     .any(|line| line.starts_with(&format!("asset {name} ")))
             );
         }
+        let retired = format!("asset {RETIRED_ASSET} {} 0\n", "0".repeat(64));
+        assert_eq!(manifest.matches("asset ").count(), 6);
+        assert!(manifest.contains(&retired));
         assert!(manifest.contains("server_image ghcr.io/amxv/denju-server:v1.2.3"));
         assert_eq!(
             fs::read_to_string(temporary.path().join("checksums.txt"))

@@ -6,7 +6,7 @@ category: Start
 summary: "Install the native CLI, run setup once, then search and subscribe anonymously."
 ---
 
-Denju ships as a native CLI for macOS, Linux, and Windows on both amd64 and arm64. The npm package is a small installer/launcher for that native binary; it is not a JavaScript implementation of Denju.
+Denju ships as a native CLI for Macs with Apple silicon, and for Linux and Windows on both amd64 and arm64. The npm package is a small installer/launcher for that native binary; it is not a JavaScript implementation of Denju.
 
 ## Install with npm
 

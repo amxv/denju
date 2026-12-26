@@ -37,9 +37,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            os: darwin
-            arch: amd64
           - runner: macos-26
             os: darwin
             arch: arm64
@@ -72,7 +69,7 @@ jobs:
           test "$ACTUAL_VERSION" = "denju $DENJU_BUILD_VERSION"
           cp "target/release/denju${EXT}" "dist/denju_${{ matrix.os }}_${{ matrix.arch }}${EXT}"
       - name: Exercise native macOS daemon outage and recovery
-        if: matrix.os == 'darwin' && matrix.arch == 'arm64'
+        if: matrix.os == 'darwin'
         run: python3 scripts/daemon_soak.py target/release/denju
       - uses: actions/upload-artifact@v7
         with:
@@ -146,7 +143,6 @@ jobs:
       fail-fast: false
       matrix:
         runner:
-          - macos-15-intel
           - macos-15
           - ubuntu-24.04
           - ubuntu-24.04-arm

@@ -44,6 +44,18 @@ case "$(uname -m)" in
   arm64|aarch64) arch=arm64 ;;
   *) echo "Unsupported Denju architecture: $(uname -m)" >&2; exit 1 ;;
 esac
+if [ "$os" = darwin ] && [ "$arch" = amd64 ]; then
+  # uname -m says x86_64 in a Rosetta terminal too, so ask for the chip itself.
+  if [ "$(PATH="$PATH:/usr/sbin" sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+    if [ -e "$install_dir/denju" ]; then
+      echo "No newer version of denju is available for Intel Macs. The installed copy is unchanged."
+      exit 0
+    fi
+    echo "denju needs a Mac with Apple silicon" >&2
+    exit 1
+  fi
+  arch=arm64
+fi
 asset="denju_${os}_${arch}"
 
 tmp_root=${TMPDIR:-/tmp}
@@ -65,7 +77,7 @@ manifest="$tmp_dir/$manifest_name"
 download "$manifest_url" "$manifest"
 record=$(awk -v selected="$asset" '
   BEGIN {
-    known["denju_darwin_amd64"] = 1
+    known["denju_darwin_amd64"] = 1 # retired: format v1 still lists it
     known["denju_darwin_arm64"] = 1
     known["denju_linux_amd64"] = 1
     known["denju_linux_arm64"] = 1

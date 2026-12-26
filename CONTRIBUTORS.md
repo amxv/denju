@@ -49,4 +49,4 @@ bun run docs:build
 
 ## Release shape
 
-A `vX.Y.Z` tag runs the release workflow. It builds native `denju` binaries for macOS, Linux, and Windows on x64 and arm64 runners, assembles the shared SHA-256/size manifest plus POSIX and PowerShell installers, publishes the multi-architecture `denju-server` container, creates the GitHub Release, and publishes the matching `denju-cli` npm wrapper. Installer, npm, and `denju upgrade` paths consume the same release contract and never compile from source as a fallback.
+A `vX.Y.Z` tag runs the release workflow. It builds native `denju` binaries for macOS on Apple silicon and for Linux and Windows on x64 and arm64, assembles the shared SHA-256/size manifest plus POSIX and PowerShell installers, publishes the multi-architecture `denju-server` container, creates the GitHub Release, and publishes the matching `denju-cli` npm wrapper. The manifest still lists the retired Intel Mac file, empty and without a published file, because installed copies refuse a manifest without all six names. Installer, npm, and `denju upgrade` paths consume the same release contract and never compile from source as a fallback.
