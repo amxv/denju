@@ -55,7 +55,7 @@ struct ReleaseAsset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InstallSource {
+pub(crate) enum InstallSource {
     Npm,
     Standalone,
 }
@@ -100,7 +100,7 @@ struct PackageUpgradeContext<'a> {
     target: &'a Path,
     manager: PackageManager,
     command: &'a std::ffi::OsStr,
-    progress: UpgradeProgress,
+    mode: UpgradeMode,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,13 +110,26 @@ struct InstallSourceFile {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct UpgradeProgress {
-    enabled: bool,
+struct UpgradeMode {
+    show_progress: bool,
+    /// Off when the background service itself asked for the upgrade: restarting the service
+    /// would end this process with it. The service switches over on its own afterwards.
+    restart_service: bool,
 }
 
-impl UpgradeProgress {
-    const fn new(enabled: bool) -> Self {
-        Self { enabled }
+impl UpgradeMode {
+    const fn new(show_progress: bool) -> Self {
+        Self {
+            show_progress,
+            restart_service: true,
+        }
+    }
+
+    const fn unattended() -> Self {
+        Self {
+            show_progress: false,
+            restart_service: false,
+        }
     }
 
     #[cfg(test)]
@@ -125,13 +138,13 @@ impl UpgradeProgress {
     }
 
     fn step(self, message: impl AsRef<str>) {
-        if self.enabled {
+        if self.show_progress {
             eprintln!("→ {}", message.as_ref());
         }
     }
 
     fn recovery(self, message: impl AsRef<str>) {
-        if self.enabled {
+        if self.show_progress {
             eprintln!("! {}", message.as_ref());
         }
     }
@@ -143,11 +156,45 @@ pub(crate) async fn upgrade(
 ) -> Result<UpgradeOutcome, RuntimeError> {
     let paths = LocalPaths::discover().map_err(local_error)?;
     let source = installation_source(&paths)?;
-    let progress = UpgradeProgress::new(show_progress);
+    let mode = UpgradeMode::new(show_progress);
     match source {
-        InstallSource::Npm => upgrade_npm(&paths, current_version, progress).await,
-        InstallSource::Standalone => upgrade_standalone(&paths, current_version, progress).await,
+        InstallSource::Npm => upgrade_npm(&paths, current_version, mode).await,
+        InstallSource::Standalone => upgrade_standalone(&paths, current_version, mode).await,
     }
+}
+
+/// The upgrade that the background service starts. It only ever moves to a later version, and
+/// asks the package manager for nothing unless there is one.
+pub(crate) async fn upgrade_unattended(
+    current_version: &str,
+) -> Result<UpgradeOutcome, RuntimeError> {
+    let paths = LocalPaths::discover().map_err(local_error)?;
+    let source = installation_source(&paths)?;
+    let latest = latest_manifest(&release_client()?).await?.version;
+    if !crate::auto_upgrade::is_newer(&latest, current_version) {
+        return Ok(UpgradeOutcome {
+            state: "up_to_date",
+            source: source.as_str(),
+            previous_version: current_version.to_owned(),
+            version: current_version.to_owned(),
+            daemon_restarted: false,
+            health_verified: true,
+            rolled_back: false,
+        });
+    }
+    let mode = UpgradeMode::unattended();
+    match source {
+        InstallSource::Npm => upgrade_npm(&paths, current_version, mode).await,
+        InstallSource::Standalone => upgrade_standalone(&paths, current_version, mode).await,
+    }
+}
+
+async fn latest_manifest(client: &Client) -> Result<ReleaseManifest, RuntimeError> {
+    let url = test_release_base()?.map_or_else(
+        || format!("{OFFICIAL_RELEASES}/latest/download/{MANIFEST_NAME}"),
+        |base| format!("{base}/{MANIFEST_NAME}"),
+    );
+    parse_manifest(&download_text(client, &url).await?)
 }
 
 pub(crate) fn upgrade_text(outcome: &UpgradeOutcome) -> String {
@@ -201,19 +248,14 @@ pub(crate) async fn health_check() -> Result<(), RuntimeError> {
 async fn upgrade_standalone(
     paths: &LocalPaths,
     current_version: &str,
-    progress: UpgradeProgress,
+    mode: UpgradeMode,
 ) -> Result<UpgradeOutcome, RuntimeError> {
-    progress.step(format!(
+    mode.step(format!(
         "Checking GitHub Releases for updates (current {current_version})..."
     ));
     let client = release_client()?;
     let override_base = test_release_base()?;
-    let manifest_url = override_base.as_ref().map_or_else(
-        || format!("{OFFICIAL_RELEASES}/latest/download/{MANIFEST_NAME}"),
-        |base| format!("{base}/{MANIFEST_NAME}"),
-    );
-    let manifest = download_text(&client, &manifest_url).await?;
-    let manifest = parse_manifest(&manifest)?;
+    let manifest = latest_manifest(&client).await?;
     if manifest.version == current_version {
         return Ok(UpgradeOutcome {
             state: "up_to_date",
@@ -225,7 +267,7 @@ async fn upgrade_standalone(
             rolled_back: false,
         });
     }
-    progress.step(format!("Downloading Denju {}...", manifest.version));
+    mode.step(format!("Downloading Denju {}...", manifest.version));
     let asset_name = platform_asset_name()?;
     let asset = manifest
         .assets
@@ -247,7 +289,7 @@ async fn upgrade_standalone(
         |base| format!("{base}/{asset_name}"),
     );
     let bytes = download_bytes(&client, &asset_url).await?;
-    progress.step("Verifying release checksum...");
+    mode.step("Verifying release checksum...");
     verify_asset(asset, &bytes)?;
 
     let target = standalone_target()?;
@@ -257,7 +299,7 @@ async fn upgrade_standalone(
         &manifest.version,
         &target,
         &bytes,
-        progress,
+        mode,
     )
 }
 
@@ -275,7 +317,7 @@ fn apply_standalone_upgrade(
         next_version,
         target,
         bytes,
-        UpgradeProgress::silent(),
+        UpgradeMode::silent(),
     )
 }
 
@@ -285,11 +327,11 @@ fn apply_standalone_upgrade_with_progress(
     next_version: &str,
     target: &Path,
     bytes: &[u8],
-    progress: UpgradeProgress,
+    mode: UpgradeMode,
 ) -> Result<UpgradeOutcome, RuntimeError> {
     let backup = temporary_sibling(target, "upgrade-backup")?;
     fs::copy(target, &backup).map_err(local_error)?;
-    progress.step(format!("Installing Denju {next_version}..."));
+    mode.step(format!("Installing Denju {next_version}..."));
     let install_result = install_verified_bytes(target, bytes)
         .and_then(|()| {
             let installed_version = binary_version(target)?;
@@ -301,13 +343,13 @@ fn apply_standalone_upgrade_with_progress(
                     ),
                 ));
             }
-            if paths.state_db.is_file() {
-                progress.step("Restarting Denju background service...");
+            if mode.restart_service && paths.state_db.is_file() {
+                mode.step("Restarting Denju background service...");
             }
-            restart_daemon(paths, target)
+            restart_daemon(paths, target, mode)
         })
         .and_then(|restarted| {
-            progress.step(format!("Verifying Denju {next_version}..."));
+            mode.step(format!("Verifying Denju {next_version}..."));
             run_new_binary_health(target).map(|()| restarted)
         });
     match install_result {
@@ -324,10 +366,10 @@ fn apply_standalone_upgrade_with_progress(
             })
         }
         Err(error) => {
-            progress.recovery(format!(
+            mode.recovery(format!(
                 "Upgrade verification failed; restoring Denju {current_version}..."
             ));
-            rollback_executable(paths, target, &backup)?;
+            rollback_executable(paths, target, &backup, mode)?;
             let restored_version = binary_version(target)?;
             if restored_version != current_version {
                 return Err(RuntimeError::new(
@@ -338,7 +380,7 @@ fn apply_standalone_upgrade_with_progress(
                 )
                 .recovery("reinstall Denju from the verified release installer"));
             }
-            progress.recovery(format!(
+            mode.recovery(format!(
                 "Restored Denju {current_version} successfully; the update was not kept."
             ));
             Err(RuntimeError::new(
@@ -353,13 +395,13 @@ fn apply_standalone_upgrade_with_progress(
 async fn upgrade_npm(
     paths: &LocalPaths,
     current_version: &str,
-    progress: UpgradeProgress,
+    mode: UpgradeMode,
 ) -> Result<UpgradeOutcome, RuntimeError> {
     let package = std::env::var("DENJU_INSTALL_PACKAGE").unwrap_or_else(|_| "denju-cli".to_owned());
     let package_version =
         std::env::var("DENJU_INSTALL_VERSION").unwrap_or_else(|_| current_version.to_owned());
     let (manager, command) = package_manager()?;
-    progress.step(format!(
+    mode.step(format!(
         "Checking for updates via {} (current {current_version})...",
         manager.display_name()
     ));
@@ -380,7 +422,7 @@ async fn upgrade_npm(
         target: &target,
         manager,
         command: &command,
-        progress,
+        mode,
     })
 }
 
@@ -402,7 +444,7 @@ fn apply_package_upgrade(
         target,
         manager,
         command,
-        progress: UpgradeProgress::silent(),
+        mode: UpgradeMode::silent(),
     })
 }
 
@@ -417,7 +459,7 @@ fn apply_package_upgrade_with_progress(
         target,
         manager,
         command,
-        progress,
+        mode,
     } = context;
     if package_version != current_version {
         return Err(RuntimeError::new(
@@ -432,7 +474,7 @@ fn apply_package_upgrade_with_progress(
             package_version,
         )));
     }
-    progress.step(format!(
+    mode.step(format!(
         "Installing the latest Denju via {}...",
         manager.display_name()
     ));
@@ -459,12 +501,12 @@ fn apply_package_upgrade_with_progress(
             rolled_back: false,
         });
     }
-    progress.step(format!("Installed Denju {new_version}."));
-    if paths.state_db.is_file() {
-        progress.step("Restarting Denju background service...");
+    mode.step(format!("Installed Denju {new_version}."));
+    if mode.restart_service && paths.state_db.is_file() {
+        mode.step("Restarting Denju background service...");
     }
-    let verification = restart_daemon(paths, target).and_then(|restarted| {
-        progress.step(format!("Verifying Denju {new_version}..."));
+    let verification = restart_daemon(paths, target, mode).and_then(|restarted| {
+        mode.step(format!("Verifying Denju {new_version}..."));
         run_new_binary_health(target).map(|()| restarted)
     });
     match verification {
@@ -492,10 +534,10 @@ fn rollback_package_upgrade(
         target,
         manager,
         command,
-        progress,
+        mode,
         ..
     } = context;
-    progress.recovery(format!(
+    mode.recovery(format!(
         "Upgrade verification failed; restoring Denju {package_version} via {}...",
         manager.display_name()
     ));
@@ -537,7 +579,7 @@ fn rollback_package_upgrade(
         )));
     }
     if let Err(rollback_error) =
-        restart_daemon(paths, target).and_then(|_| run_restored_binary_health(target))
+        restart_daemon(paths, target, mode).and_then(|_| run_restored_binary_health(target))
     {
         return Err(RuntimeError::new(
             CliErrorCode::ServiceUnavailable,
@@ -549,7 +591,7 @@ fn rollback_package_upgrade(
         )
         .recovery("denju doctor"));
     }
-    progress.recovery(format!(
+    mode.recovery(format!(
         "Restored Denju {package_version} successfully; the update was not kept."
     ));
     Err(RuntimeError::new(
@@ -563,7 +605,7 @@ fn rollback_package_upgrade(
     .recovery("denju doctor"))
 }
 
-fn installation_source(paths: &LocalPaths) -> Result<InstallSource, RuntimeError> {
+pub(crate) fn installation_source(paths: &LocalPaths) -> Result<InstallSource, RuntimeError> {
     if std::env::var("DENJU_INSTALL_SOURCE").as_deref() == Ok("npm") {
         return Ok(InstallSource::Npm);
     }
@@ -818,25 +860,30 @@ fn rollback_executable(
     paths: &LocalPaths,
     target: &Path,
     backup: &Path,
+    mode: UpgradeMode,
 ) -> Result<(), RuntimeError> {
     let bytes = fs::read(backup).map_err(local_error)?;
     install_verified_bytes(target, &bytes)?;
     let _ = fs::remove_file(backup);
-    restart_daemon(paths, target)?;
+    restart_daemon(paths, target, mode)?;
     run_restored_binary_health(target)?;
     Ok(())
 }
 
-fn restart_daemon(paths: &LocalPaths, target: &Path) -> Result<bool, RuntimeError> {
-    if !paths.state_db.is_file() {
+fn restart_daemon(
+    paths: &LocalPaths,
+    target: &Path,
+    mode: UpgradeMode,
+) -> Result<bool, RuntimeError> {
+    if !mode.restart_service || !paths.state_db.is_file() {
         return Ok(false);
     }
-    let mode = if std::env::var_os(TEST_HOME_ENV).is_some() {
+    let install_mode = if std::env::var_os(TEST_HOME_ENV).is_some() {
         ServiceInstallMode::InstallOnly
     } else {
         ServiceInstallMode::Start
     };
-    ServiceManager::install_and_start(paths, target, mode)
+    ServiceManager::install_and_start(paths, target, install_mode)
         .map(|status| status.running)
         .map_err(service_error)
 }
@@ -963,7 +1010,7 @@ fn package_install(
     child
         // The package manager is an operational child process, not part of Denju's result stream. Keep both
         // streams private so `denju --json upgrade` remains exactly one JSON envelope with no
-        // progress contamination; Denju reports the child exit status and recovery command on
+        // mode contamination; Denju reports the child exit status and recovery command on
         // failure instead.
         .stdout(Stdio::null())
         .stderr(Stdio::null())

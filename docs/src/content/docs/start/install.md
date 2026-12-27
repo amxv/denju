@@ -80,6 +80,22 @@ denju doctor
 
 `status` shows skills or packs that are waiting, blocked, or in conflict. `doctor` checks and repairs Denju itself: local state, the background service, Codex/Claude skill links, credentials, and registry connectivity.
 
+## Keep Denju up to date
+
+```bash
+denju upgrade
+```
+
+To have the background service do this once a day, on macOS and Linux:
+
+```bash
+denju upgrade --auto on
+```
+
+Automatic upgrades are off until you turn them on. They use the same way of installing as your first install, only move to a later version, and go back to the previous version if the new one fails its health check. Nothing is upgraded while the background service is stopped.
+
+Use `--auto status` to see the setting and the last check, and `--auto off` to stop. If you reinstall Denju another way, for example from npm instead of the install script, run `--auto on` again.
+
 ## Install your first skill
 
 No account is required:

@@ -321,7 +321,16 @@ pub(crate) enum Command {
     /// Check and repair the local Denju installation.
     Doctor,
     /// Upgrade Denju with verification and rollback protection.
-    Upgrade,
+    Upgrade {
+        /// Turn daily automatic upgrades on or off, or show whether they are on.
+        ///
+        /// The background service does the upgrades, so none happen while it is stopped.
+        #[arg(long, value_enum, value_name = "SETTING")]
+        auto: Option<AutoUpgradeArg>,
+        /// Upgrade on behalf of the background service.
+        #[arg(long, hide = true, action = ArgAction::SetTrue, conflicts_with = "auto")]
+        unattended: bool,
+    },
     /// Run the local synchronization daemon.
     #[command(hide = true)]
     Daemon,
@@ -360,6 +369,13 @@ pub(crate) enum IdentityCommand {
         #[arg(long, action = ArgAction::SetTrue)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AutoUpgradeArg {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -720,7 +736,7 @@ mod tests {
     #[test]
     fn upgrade_is_a_top_level_maintenance_command() {
         let cli = Cli::try_parse_from(["denju", "upgrade"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Upgrade)));
+        assert!(matches!(cli.command, Some(Command::Upgrade { .. })));
     }
 
     #[test]

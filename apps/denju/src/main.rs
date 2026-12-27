@@ -1,3 +1,4 @@
+mod auto_upgrade;
 mod commands;
 mod context;
 mod daemon;
@@ -814,14 +815,28 @@ async fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
                 exit,
             }
         }),
-        Some(Command::Upgrade) => {
-            upgrade::upgrade(build_version(), !cli.json)
-                .await
-                .map(|outcome| CommandOutput {
-                    text: upgrade::upgrade_text(&outcome),
-                    payload: ResultPayload::Upgrade { outcome },
-                    exit: ExitCode::SUCCESS,
-                })
+        Some(Command::Upgrade {
+            auto: Some(setting),
+            ..
+        }) => auto_upgrade::configure(setting).map(|outcome| CommandOutput {
+            text: auto_upgrade::configure_text(&outcome),
+            payload: ResultPayload::AutoUpgrade { outcome },
+            exit: ExitCode::SUCCESS,
+        }),
+        Some(Command::Upgrade {
+            auto: None,
+            unattended,
+        }) => {
+            let result = if unattended {
+                upgrade::upgrade_unattended(build_version()).await
+            } else {
+                upgrade::upgrade(build_version(), !cli.json).await
+            };
+            result.map(|outcome| CommandOutput {
+                text: upgrade::upgrade_text(&outcome),
+                payload: ResultPayload::Upgrade { outcome },
+                exit: ExitCode::SUCCESS,
+            })
         }
         Some(Command::Daemon) => return daemon(cli.json).await,
         Some(Command::UpgradeHealth) => return upgrade_health(cli.json).await,
@@ -916,6 +931,6 @@ fn print_json<T: Serialize>(value: &T) -> Result<(), serde_json::Error> {
     Ok(())
 }
 
-fn build_version() -> &'static str {
+pub(crate) fn build_version() -> &'static str {
     option_env!("DENJU_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
