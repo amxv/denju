@@ -172,7 +172,7 @@ denju transfer LOCATOR @team
 denju status
 denju sync
 denju doctor
-denju upgrade
+denju upgrade [--auto on|off|status]
 ```
 
-Use `status` to inspect resource/synchronization blockers, `sync` to perform one reconciliation, and `doctor` to validate or repair the local installation itself.
+Use `status` to inspect resource/synchronization blockers, `sync` to perform one reconciliation, and `doctor` to validate or repair the local installation itself. `upgrade` installs the latest version now. `upgrade --auto on` lets the background service do it once a day; see [Install and set up](/docs/start/install#keep-denju-up-to-date).

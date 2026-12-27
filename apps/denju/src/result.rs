@@ -13,6 +13,7 @@ use denju_wire::{
 use serde::Serialize;
 
 use crate::{
+    auto_upgrade::AutoUpgradeOutcome,
     discovery::FollowOutcome,
     fork_ops,
     identity::{
@@ -92,6 +93,10 @@ pub(crate) enum ResultPayload {
     Upgrade {
         #[serde(flatten)]
         outcome: UpgradeOutcome,
+    },
+    AutoUpgrade {
+        #[serde(flatten)]
+        outcome: AutoUpgradeOutcome,
     },
     Search {
         #[serde(flatten)]

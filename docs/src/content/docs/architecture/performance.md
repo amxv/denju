@@ -55,6 +55,8 @@ On the Linux test sandbox, v0.3.8 issued 521 full reconciliation requests during
 
 `scripts/locked_keyring.py <denju-binary>` runs the daemon and `setup --file-credentials` against a real `gnome-keyring-daemon` on a private session bus. It checks that a locked keyring gains no open files across retries, and that the daemon survives a keyring that stops answering or is replaced. It needs Linux with `dbus`, `gnome-keyring`, `gcr`, `libsecret-tools`, and `libglib2.0-bin`.
 
+`scripts/auto_upgrade.py <denju-binary>` lets the daemon upgrade itself from a loopback release, for npm and standalone installs, on Linux or macOS. It checks that the setting is off by default, that a release which fails its health check is undone, that an older release is ignored, and that the new version takes over the same process.
+
 The repository includes an explicit release-mode load/stateless harness:
 
 ```bash

@@ -397,14 +397,20 @@ pub async fn daemon() -> Result<ExitCode, RuntimeError> {
     let roots = prepare_current_harness_roots(&paths, &db).await?;
 
     fs::write(paths.run.join("daemon.pid"), std::process::id().to_string()).map_err(local_error)?;
-    let _guard = RunFileGuard(paths.run.join("daemon.pid"));
+    let guard = RunFileGuard(paths.run.join("daemon.pid"));
     if daemon_once() {
         fs::write(paths.run.join("daemon.health"), now_unix_ms().to_string())
             .map_err(local_error)?;
         return Ok(ExitCode::SUCCESS);
     }
-    crate::daemon::run(&paths, &db, &roots).await?;
-    Ok(ExitCode::SUCCESS)
+    match crate::daemon::run(&paths, &db, &roots).await? {
+        crate::daemon::Stop::Shutdown => Ok(ExitCode::SUCCESS),
+        crate::daemon::Stop::Upgraded(executable) => {
+            // Replacing the process runs no destructors.
+            drop((guard, db));
+            Err(crate::auto_upgrade::become_upgraded(&executable))
+        }
+    }
 }
 
 async fn resume_bootstrap(

@@ -10,6 +10,7 @@ This changelog tracks code and product changes in Denju. It intentionally skips 
 
 ## 0.4.2 (2026-12-27)
 
+- Added `denju upgrade --auto on`, which lets the background service upgrade Denju once a day on macOS and Linux. It is off by default. Use `--auto off` to stop and `--auto status` to see the last check.
 - Added `denju setup --file-credentials`, which keeps credentials in files only you can read. Use it on servers and other Linux machines where nobody signs in at a screen to unlock the keyring. It also moves a machine that is already set up.
 - On Linux, the background service no longer asks to unlock a locked keyring. Each unanswered request left a file open in `gnome-keyring-daemon`, which could grow to several gigabytes. The service now reports the problem, retries with a growing pause, and recovers by itself when the keyring is unlocked or restarted.
 

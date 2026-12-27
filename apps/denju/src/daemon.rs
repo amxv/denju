@@ -1,7 +1,7 @@
 mod metrics;
 mod remote;
 
-use std::{future::pending, time::Duration};
+use std::{future::pending, path::PathBuf, time::Duration};
 
 use denju_local::{
     IdentityRecord, InstallationRecord, LocalDatabase, LocalPaths, ResolvedHarnessRoots,
@@ -117,11 +117,17 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Why the daemon stopped without an error.
+pub(crate) enum Stop {
+    Shutdown,
+    Upgraded(PathBuf),
+}
+
 pub(crate) async fn run(
     paths: &LocalPaths,
     db: &LocalDatabase,
     roots: &ResolvedHarnessRoots,
-) -> Result<(), RuntimeError> {
+) -> Result<Stop, RuntimeError> {
     let timings = Timings::read()?;
     let initial = Intent {
         subject: Subject::read(paths, db).await?,
@@ -131,10 +137,11 @@ pub(crate) async fn run(
     let (stats_tx, stats_rx) = watch::channel(RemoteStats::default());
     let (process_tx, process_rx) = watch::channel(metrics::ProcessStats::default());
     tokio::select! {
-        _ = shutdown() => Ok(()),
-        result = local_loop(paths, db, roots, timings, intent_tx, stats_rx, process_rx) => result,
-        result = remote::run(paths, db, timings, intent_rx, stats_tx) => result,
-        _ = metrics::sample_process(process_tx) => Ok(()),
+        _ = shutdown() => Ok(Stop::Shutdown),
+        result = local_loop(paths, db, roots, timings, intent_tx, stats_rx, process_rx) => result.map(|()| Stop::Shutdown),
+        result = remote::run(paths, db, timings, intent_rx, stats_tx) => result.map(|()| Stop::Shutdown),
+        _ = metrics::sample_process(process_tx) => Ok(Stop::Shutdown),
+        result = crate::auto_upgrade::run(paths, timings.second) => result.map(Stop::Upgraded),
     }
 }
 
