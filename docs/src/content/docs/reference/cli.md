@@ -51,7 +51,7 @@ Commands that operate on a managed resource use these locators instead of guessi
 ## Setup and identity
 
 ```bash
-denju setup [--registry URL]
+denju setup [--registry URL] [--file-credentials [--yes]]
 denju claim @username
 denju login @username
 

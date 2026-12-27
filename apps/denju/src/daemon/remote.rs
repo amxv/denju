@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use denju_client::RegistryClient;
-use denju_local::{LocalDatabase, LocalPaths, resolve_harness_roots};
+use denju_local::{InstallationRecord, LocalDatabase, LocalPaths, resolve_harness_roots};
 use denju_wire::CliErrorCode;
 use tokio::{
-    sync::watch,
-    time::{Instant, sleep_until},
+    sync::{oneshot, watch},
+    time::{Instant, sleep_until, timeout},
 };
 use url::Url;
 
@@ -14,6 +14,54 @@ use crate::{
     context::{bearer_for_identity, client_error, context_with_client, local_error, now_unix_ms},
     setup::RuntimeError,
 };
+
+/// Reads the saved login on a thread of its own, one read at a time. A keyring that stops
+/// answering then neither holds up the daemon's exit nor collects blocked threads.
+#[derive(Default)]
+struct LoginReader {
+    running: Option<(Subject, oneshot::Receiver<Result<String, RuntimeError>>)>,
+}
+
+impl LoginReader {
+    async fn read(
+        &mut self,
+        paths: &LocalPaths,
+        subject: &Subject,
+        installation: &InstallationRecord,
+        limit: Duration,
+    ) -> Result<String, RuntimeError> {
+        loop {
+            let (asked_for, answer) = self.running.get_or_insert_with(|| {
+                let (sender, receiver) = oneshot::channel();
+                let paths = paths.clone();
+                let installation = installation.clone();
+                let identity = subject.identity.clone();
+                std::thread::spawn(move || {
+                    let _ = sender.send(bearer_for_identity(
+                        &paths,
+                        &installation,
+                        identity.as_ref(),
+                    ));
+                });
+                (subject.clone(), receiver)
+            });
+            let Ok(answer) = timeout(limit, answer).await else {
+                let mut error = RuntimeError::new(
+                    CliErrorCode::CredentialUnavailable,
+                    "the system keyring is not answering",
+                );
+                error.keyring_waiting = true;
+                return Err(error);
+            };
+            let is_current = asked_for == subject;
+            self.running = None;
+            // A late answer still counts, unless the login changed while it was outstanding.
+            if is_current {
+                return answer.map_err(local_error)?;
+            }
+        }
+    }
+}
 
 struct Session {
     client: Option<RegistryClient>,
@@ -32,22 +80,19 @@ impl Session {
 
     async fn connect(
         &mut self,
+        logins: &mut LoginReader,
         paths: &LocalPaths,
         subject: &Subject,
+        timings: Timings,
     ) -> Result<RegistryClient, RuntimeError> {
         let installation = subject.installation.as_ref().ok_or_else(|| {
             RuntimeError::new(CliErrorCode::SetupRequired, "installation is missing")
         })?;
         if self.client.is_none() {
             let origin = Url::parse(&installation.registry_origin).map_err(local_error)?;
-            let paths = paths.clone();
-            let installation = installation.clone();
-            let identity = subject.identity.clone();
-            let token = tokio::task::spawn_blocking(move || {
-                bearer_for_identity(&paths, &installation, identity.as_ref())
-            })
-            .await
-            .map_err(local_error)??;
+            let token = logins
+                .read(paths, subject, installation, timings.second * 60)
+                .await?;
             self.client = Some(RegistryClient::authenticated(origin, token).map_err(client_error)?);
         }
         Ok(self.client.as_ref().expect("initialized above").clone())
@@ -108,6 +153,7 @@ pub(super) async fn run(
 ) -> Result<(), RuntimeError> {
     let mut subject = intents.borrow().subject.clone();
     let mut session = Session::new();
+    let mut logins = LoginReader::default();
     let mut stats = RemoteStats::default();
     let mut handled_edit = 0;
     let mut next = Instant::now();
@@ -131,9 +177,7 @@ pub(super) async fn run(
         stats.remote_attempts_total += 1;
         stats.remote_in_flight = true;
         stats_out.send_replace(stats.clone());
-        // Finish one credential lookup before accepting another. Cancelling a blocking
-        // native credential lookup on each identity change could accumulate OS workers.
-        let connected = session.connect(paths, &subject).await;
+        let connected = session.connect(&mut logins, paths, &subject, timings).await;
         if intents.borrow().subject != subject {
             continue;
         }
@@ -173,7 +217,7 @@ pub(super) async fn run(
                 }
                 let delay = timings.retry(
                     stats.consecutive_remote_failures,
-                    error.code != CliErrorCode::RegistryUnavailable,
+                    error.code != CliErrorCode::RegistryUnavailable && !error.keyring_waiting,
                 );
                 stats.retry_delay_ms = millis(delay);
                 delay

@@ -1,3 +1,4 @@
+use denju_local::CredentialBackend;
 use denju_wire::{
     AutomationTokenList, CatalogResource, CatalogSearchResponse, CatalogSource, CatalogVisibility,
     DeviceList, PublicSkillDetail, SkillDeprecation, SkillHistoryResponse, SkillProposal,
@@ -273,7 +274,12 @@ pub(crate) fn setup_text(outcome: &SetupOutcome) -> String {
         format!("Claude: {}", outcome.claude_root),
         format!("Service: {service}"),
     ];
-    if let Some(path) = outcome.unmanaged_skills.first() {
+    if outcome.credential_backend == CredentialBackend::File.as_str() {
+        lines.push("Credentials: file".to_owned());
+    }
+    if let Some(username) = &outcome.login_required {
+        lines.push(format!("Next: denju login {username}"));
+    } else if let Some(path) = outcome.unmanaged_skills.first() {
         lines.push(format!("Next: denju import {}", quote_command_arg(path)));
     }
     lines.join("\n")

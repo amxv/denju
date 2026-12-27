@@ -37,7 +37,7 @@ Check network reachability and the registry's readiness endpoint. Your owned val
 
 The daemon checks local changes independently of registry requests. A filesystem event can trigger a capture after a short debounce. A ten-second scan covers missed events, and full content verification has its own five-minute deadline.
 
-Transient registry failures retry with exponential backoff and jitter, starting near 30 seconds. Set `DENJU_DAEMON_MAX_BACKOFF_SECONDS` in the daemon process environment to change the one-hour maximum (accepted range 30 through 86,400 seconds). Credential, configuration, and content errors use the long retry interval. Changing the session or registry invalidates the cached client and triggers a fresh attempt. A successful check resets the failure count.
+Transient registry failures retry with exponential backoff and jitter, starting near 30 seconds. Set `DENJU_DAEMON_MAX_BACKOFF_SECONDS` in the daemon process environment to change the one-hour maximum (accepted range 30 through 86,400 seconds). Credential, configuration, and content errors use the long retry interval, except that a locked or unresponsive keyring is retried like a registry failure. Changing the session or registry invalidates the cached client and triggers a fresh attempt. A successful check resets the failure count.
 
 `~/.denju/run/daemon.metrics.json` records the last local capture time in `updated_at_unix_ms`, the last full verification, consecutive remote failures, a fixed error category and timestamp, the next retry time, and the latest successful remote check. Its `process` section samples resident memory, virtual memory, thread count, and available descriptor or handle counts about once a minute. Unavailable measurements are null. Use `denju login` for a rejected session and `denju doctor` to check the registry configuration.
 
@@ -46,6 +46,26 @@ When connectivity returns:
 ```bash
 denju sync
 ```
+
+## The system keyring is locked
+
+Denju keeps its credentials in the system keyring. On a Linux machine that you only reach over SSH, nobody signs in at the screen, so the keyring can stay locked and synchronization stops. Move the credentials into files instead:
+
+```bash
+denju setup --file-credentials
+```
+
+The files are in `~/.denju/credentials` and only your user can read them. They are not encrypted, so anyone who can act as your user or read an unencrypted disk can use them. Later logins on this machine use files too.
+
+If the keyring can be read, the current login moves over. If it cannot, Denju asks before it registers the machine again, and you then log in with your password:
+
+```bash
+denju login @you
+```
+
+The old session stays valid until you revoke it. Find it with `denju devices`.
+
+A machine without a Denju account cannot be registered again while it has subscriptions, because they belong to the credential in the keyring. Unlock the keyring first, then run the command again.
 
 ## A skill is paused after editing
 

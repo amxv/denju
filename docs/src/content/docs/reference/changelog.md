@@ -8,6 +8,11 @@ summary: New CLI capabilities, synchronization behavior, projection changes, upg
 
 This changelog tracks code and product changes in Denju. It intentionally skips docs-site-only updates.
 
+## Unreleased
+
+- Added `denju setup --file-credentials`, which keeps credentials in files only you can read. Use it on servers and other Linux machines where nobody signs in at a screen to unlock the keyring. It also moves a machine that is already set up.
+- On Linux, the background service no longer asks to unlock a locked keyring. Each unanswered request left a file open in `gnome-keyring-daemon`, which could grow to several gigabytes. The service now reports the problem, retries with a growing pause, and recovers by itself when the keyring is unlocked or restarted.
+
 ## 0.4.1 (2026-11-30)
 
 - The daemon keeps capturing local edits during registry outages, schedules full content verification by elapsed time, and reports retry and process health without recording credential or server error text.

@@ -30,7 +30,11 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use uuid::Uuid;
 
-use crate::{public, setup::RuntimeError};
+use crate::{
+    context::credential_error,
+    public,
+    setup::{RuntimeError, force_file_credentials},
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ClaimOutcome {
@@ -613,9 +617,11 @@ async fn persist_session(
     response: &IdentitySessionResponse,
     session: &SessionCredential,
 ) -> Result<(), RuntimeError> {
-    let backend =
-        CredentialManager::store_session(&context.paths, session, force_file_credentials())
-            .map_err(credential_error)?;
+    // The session follows the installation credential, so one choice at setup covers both.
+    let file_credentials = force_file_credentials()
+        || context.installation.credential_backend == CredentialBackend::File.as_str();
+    let backend = CredentialManager::store_session(&context.paths, session, file_credentials)
+        .map_err(credential_error)?;
     context
         .db
         .save_identity(
@@ -768,11 +774,6 @@ fn device_name() -> String {
         .unwrap_or_else(|| "device".to_owned())
 }
 
-fn force_file_credentials() -> bool {
-    std::env::var_os(denju_local::TEST_HOME_ENV).is_some()
-        || std::env::var_os("DENJU_TEST_FILE_CREDENTIALS").is_some()
-}
-
 fn client_error(error: ClientError) -> RuntimeError {
     crate::context::client_error(error)
 }
@@ -789,10 +790,6 @@ fn account_delete_client_error(error: ClientError) -> RuntimeError {
             .recovery(format!("denju team show @{team}"));
     }
     client_error(error)
-}
-
-fn credential_error(error: impl std::fmt::Display) -> RuntimeError {
-    RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string())
 }
 
 fn local_error(error: impl std::fmt::Display) -> RuntimeError {

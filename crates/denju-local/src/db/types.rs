@@ -218,6 +218,10 @@ pub struct BootstrapJournalPayload {
     pub credential_backend: Option<String>,
     pub installation_id: Option<String>,
     pub author_principal_id: Option<String>,
+    /// Set when a signed-in machine registers again. Local forks may still carry this author,
+    /// and the registry keeps it linked to the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_author_principal_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

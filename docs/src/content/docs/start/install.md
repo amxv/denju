@@ -51,6 +51,16 @@ denju setup --registry http://127.0.0.1:7788
 
 V1 does not switch or federate an existing installation between registries. Pick the registry you want this installation to belong to when you set it up.
 
+## Set up a server without a desktop
+
+On a Linux machine where nobody signs in at a screen, the system keyring can stay locked. Keep Denju's credentials in files that only your user can read:
+
+```bash
+denju setup --file-credentials
+```
+
+See [Troubleshooting](/docs/reference/troubleshooting) for moving a machine that is already set up.
+
 ## Check the installation
 
 Run Denju with no command:
