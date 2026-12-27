@@ -53,6 +53,8 @@ Atomic local generations trade a little temporary disk space for a much better c
 
 On the Linux test sandbox, v0.3.8 issued 521 full reconciliation requests during a 315-second outage with filesystem activity. The unreleased 0.4.0 candidate made four generation checks. Both stopped reporting local capture progress while a slow request was pending. In the 0.4.1 accelerated 500-failure test, local capture continued, seven threads and 15 descriptors stayed steady, and the measured steady-state RSS range was 20 KiB. These fixture measurements did not identify a long-term retained-allocation source in native credential services.
 
+`scripts/locked_keyring.py <denju-binary>` runs the daemon and `setup --file-credentials` against a real `gnome-keyring-daemon` on a private session bus. It checks that a locked keyring gains no open files across retries, and that the daemon survives a keyring that stops answering or is replaced. It needs Linux with `dbus`, `gnome-keyring`, `gcr`, `libsecret-tools`, and `libglib2.0-bin`.
+
 The repository includes an explicit release-mode load/stateless harness:
 
 ```bash

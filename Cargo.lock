@@ -1124,6 +1124,7 @@ dependencies = [
  "notify",
  "rand 0.10.2",
  "rusqlite",
+ "secret-service",
  "serde",
  "serde_json",
  "sha2 0.10.9",

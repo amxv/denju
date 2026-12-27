@@ -2,9 +2,9 @@ use std::str::FromStr;
 
 use denju_client::{ClientError, RegistryClient};
 use denju_local::{
-    CredentialBackend, CredentialManager, IdentityRecord, InstallCredential, InstallationRecord,
-    LocalDatabase, LocalDiscoveryRecord, LocalPaths, OwnedSkillRecord, ResolvedHarnessRoots,
-    SessionCredential,
+    CredentialBackend, CredentialError, CredentialManager, IdentityRecord, InstallCredential,
+    InstallationRecord, LocalDatabase, LocalDiscoveryRecord, LocalPaths, OwnedSkillRecord,
+    ResolvedHarnessRoots, SessionCredential,
 };
 use denju_wire::{ApiErrorCode, CliErrorCode, RegistryLimits};
 use url::Url;
@@ -181,11 +181,8 @@ fn load_credential(
     installation: &InstallationRecord,
 ) -> Result<InstallCredential, RuntimeError> {
     let backend =
-        CredentialBackend::from_str(&installation.credential_backend).map_err(|error| {
-            RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string())
-        })?;
-    CredentialManager::load(paths, backend)
-        .map_err(|error| RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string()))
+        CredentialBackend::from_str(&installation.credential_backend).map_err(credential_error)?;
+    CredentialManager::load(paths, backend).map_err(credential_error)
 }
 
 async fn load_active_bearer(
@@ -213,13 +210,14 @@ pub(crate) fn bearer_for_identity(
             )
             .recovery(format!("denju login {}", identity.username))
         })?;
-        let backend = CredentialBackend::from_str(backend_name).map_err(|error| {
-            RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string())
-        })?;
+        let backend = CredentialBackend::from_str(backend_name).map_err(credential_error)?;
         let session: SessionCredential =
             CredentialManager::load_session(paths, backend).map_err(|error| {
-                RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string())
-                    .recovery("denju login <@username>")
+                let mut error = credential_error(error);
+                error
+                    .recovery
+                    .get_or_insert_with(|| format!("denju login {}", identity.username));
+                error
             })?;
         Ok(session.bearer_token())
     } else {
@@ -272,6 +270,16 @@ pub(crate) fn client_error(error: ClientError) -> RuntimeError {
         }
         _ => RuntimeError::new(CliErrorCode::RegistryUnavailable, error.to_string())
             .recovery("denju doctor"),
+    }
+}
+
+pub(crate) fn credential_error(error: CredentialError) -> RuntimeError {
+    let mut result = RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string());
+    result.keyring_waiting = matches!(error, CredentialError::KeyringLocked);
+    if error.is_keyring_failure() {
+        result.recovery("denju setup --file-credentials")
+    } else {
+        result
     }
 }
 

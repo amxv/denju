@@ -2,6 +2,7 @@ mod commands;
 mod context;
 mod daemon;
 mod discovery;
+mod file_credentials;
 mod fork_ops;
 mod fork_resolve;
 mod fork_sync;
@@ -73,13 +74,22 @@ async fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     }
 
     let result = match cli.command {
-        Some(Command::Setup { registry }) => {
-            setup::setup(registry).await.map(|outcome| CommandOutput {
-                text: setup_text(&outcome),
-                payload: ResultPayload::Setup { outcome },
-                exit: ExitCode::SUCCESS,
-            })
-        }
+        Some(Command::Setup {
+            registry,
+            file_credentials,
+            yes,
+        }) => setup::setup(setup::SetupOptions {
+            registry,
+            file_credentials,
+            yes,
+            json: cli.json,
+        })
+        .await
+        .map(|outcome| CommandOutput {
+            text: setup_text(&outcome),
+            payload: ResultPayload::Setup { outcome },
+            exit: ExitCode::SUCCESS,
+        }),
         Some(Command::Claim { username }) => {
             identity::claim(&username, cli.json)
                 .await

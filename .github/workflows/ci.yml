@@ -27,3 +27,8 @@ jobs:
         run: |
           cargo build --locked -p denju
           python3 scripts/daemon_soak.py target/debug/denju
+      - name: Exercise a locked keyring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gcr gnome-keyring libglib2.0-bin libsecret-tools
+          python3 scripts/locked_keyring.py target/debug/denju

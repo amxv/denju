@@ -27,6 +27,15 @@ pub(crate) enum Command {
         /// Registry URL to use instead of Denju's default registry.
         #[arg(long, value_name = "URL")]
         registry: Option<String>,
+        /// Keep credentials in files only you can read instead of the system keyring.
+        ///
+        /// For machines where nobody signs in at a screen to unlock the keyring. On a machine
+        /// that is already set up, this moves the saved credentials out of the keyring.
+        #[arg(long, action = ArgAction::SetTrue)]
+        file_credentials: bool,
+        /// Register this machine again without asking if the keyring cannot be read.
+        #[arg(long, action = ArgAction::SetTrue, requires = "file_credentials")]
+        yes: bool,
     },
     /// Claim a new Denju username for this installation.
     Claim {

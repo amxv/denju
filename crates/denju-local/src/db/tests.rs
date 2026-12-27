@@ -18,6 +18,7 @@ async fn sqlite_worker_uses_wal_and_persists_journal() {
             credential_backend: None,
             installation_id: None,
             author_principal_id: None,
+            previous_author_principal_id: None,
         },
         1,
     )

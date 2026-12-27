@@ -9,12 +9,12 @@ use std::{
 use denju_client::RegistryClient;
 use denju_core::OperationId;
 use denju_local::{
-    BootstrapJournal, BootstrapJournalPayload, CredentialBackend, CredentialManager, HarnessConfig,
-    InstallCredential, InstallationRecord, JournalState, LocalDatabase, LocalPaths,
-    ResolvedHarnessRoots, ServiceInstallMode, ServiceManager, ServiceStatus, WorkspaceStatus,
-    detect_unmanaged_skills, ensure_local_layout, prepare_harness_roots,
-    reconcile_harness_projections, recover_local_lifecycle, remove_old_codex_projection,
-    resolve_harness_roots, verify_native_directory_links,
+    BootstrapJournal, BootstrapJournalPayload, CredentialBackend, CredentialError,
+    CredentialManager, HarnessConfig, InstallCredential, InstallationRecord, JournalState,
+    LocalDatabase, LocalPaths, ResolvedHarnessRoots, ServiceInstallMode, ServiceManager,
+    ServiceStatus, WorkspaceStatus, detect_unmanaged_skills, ensure_local_layout,
+    prepare_harness_roots, reconcile_harness_projections, recover_local_lifecycle,
+    remove_old_codex_projection, resolve_harness_roots, verify_native_directory_links,
 };
 use denju_wire::{
     CliErrorCode, CreateInstallationRequest, RegistryCapabilities, create_installation_request_hash,
@@ -40,6 +40,17 @@ pub struct SetupOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_detail: Option<String>,
     pub unmanaged_skills: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_required: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct SetupOptions {
+    pub registry: Option<String>,
+    /// Keep credentials in owner-only files, moving them out of the system keyring if needed.
+    pub file_credentials: bool,
+    pub yes: bool,
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,6 +76,9 @@ pub struct RuntimeError {
     pub code: CliErrorCode,
     pub message: String,
     pub recovery: Option<String>,
+    /// The system keyring is locked or not answering. That can end without any change to Denju,
+    /// so the daemon looks again sooner than for other credential errors.
+    pub(crate) keyring_waiting: bool,
 }
 
 impl RuntimeError {
@@ -73,6 +87,7 @@ impl RuntimeError {
             code,
             message: message.into(),
             recovery: None,
+            keyring_waiting: false,
         }
     }
 
@@ -152,7 +167,8 @@ pub async fn guidance() -> Guidance {
     Guidance::Healthy
 }
 
-pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, RuntimeError> {
+pub async fn setup(options: SetupOptions) -> Result<SetupOutcome, RuntimeError> {
+    let requested_registry = options.registry.as_deref();
     let paths = LocalPaths::discover().map_err(local_error)?;
     ensure_local_layout(&paths).map_err(local_error)?;
     verify_native_directory_links(&paths).map_err(local_error)?;
@@ -166,7 +182,7 @@ pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, R
                 .await
                 .map_err(local_error)?;
         } else {
-            if let Some(requested) = requested_registry.as_deref() {
+            if let Some(requested) = requested_registry {
                 ensure_same_registry(requested, &journal.payload.registry_origin)?;
             }
             resume_bootstrap(&paths, &db, journal).await?;
@@ -174,9 +190,14 @@ pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, R
     }
 
     if let Some(existing) = db.installation().await.map_err(local_error)? {
-        if let Some(requested) = requested_registry.as_deref() {
+        if let Some(requested) = requested_registry {
             ensure_same_registry(requested, &existing.registry_origin)?;
         }
+        let existing = if options.file_credentials {
+            crate::file_credentials::adopt(&paths, &db, existing, &options).await?
+        } else {
+            existing
+        };
         return reconcile_existing(&paths, &db, existing).await;
     }
 
@@ -186,8 +207,26 @@ pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, R
     let recorded = db.harness_config().await.map_err(local_error)?;
     resolve_harness_roots(&paths, recorded.as_ref()).map_err(local_error)?;
 
-    let registry_origin =
-        normalize_registry(requested_registry.as_deref().unwrap_or(OFFICIAL_REGISTRY))?;
+    let registry_origin = normalize_registry(requested_registry.unwrap_or(OFFICIAL_REGISTRY))?;
+    let installation = register(
+        &paths,
+        &db,
+        registry_origin,
+        options.file_credentials || force_file_credentials(),
+        None,
+    )
+    .await?;
+    reconcile_existing(&paths, &db, installation).await
+}
+
+/// Registers this machine under a new credential and records it, resumably.
+pub(crate) async fn register(
+    paths: &LocalPaths,
+    db: &LocalDatabase,
+    registry_origin: String,
+    file_credentials: bool,
+    previous_author_principal_id: Option<String>,
+) -> Result<InstallationRecord, RuntimeError> {
     let client = checked_registry_client(&registry_origin).await?;
     let credential = InstallCredential::generate();
     let credential_hash = credential.sha256_hex();
@@ -199,13 +238,14 @@ pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, R
         credential_backend: None,
         installation_id: None,
         author_principal_id: None,
+        previous_author_principal_id,
     };
     db.create_bootstrap_journal(operation_id, payload.clone(), now_unix_ms())
         .await
         .map_err(local_error)?;
 
-    let backend = CredentialManager::store(&paths, &credential, force_file_credentials())
-        .map_err(credential_error)?;
+    let backend =
+        CredentialManager::store(paths, &credential, file_credentials).map_err(credential_error)?;
     payload.credential_backend = Some(backend.as_str().to_owned());
     db.update_bootstrap(
         operation_id,
@@ -230,9 +270,8 @@ pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, R
     .await
     .map_err(local_error)?;
 
-    activate_verified_bootstrap(&paths, &db, operation_id, payload).await?;
-    let existing = db
-        .installation()
+    activate_verified_bootstrap(paths, db, operation_id, payload).await?;
+    db.installation()
         .await
         .map_err(local_error)?
         .ok_or_else(|| {
@@ -240,8 +279,7 @@ pub async fn setup(requested_registry: Option<String>) -> Result<SetupOutcome, R
                 CliErrorCode::LocalState,
                 "setup did not persist installation state",
             )
-        })?;
-    reconcile_existing(&paths, &db, existing).await
+        })
 }
 
 pub async fn doctor() -> Result<DoctorOutcome, RuntimeError> {
@@ -265,7 +303,7 @@ pub async fn doctor() -> Result<DoctorOutcome, RuntimeError> {
     db.quick_check().await.map_err(local_error)?;
 
     if db.bootstrap_journal().await.map_err(local_error)?.is_some() {
-        setup(None).await?;
+        setup(SetupOptions::default()).await?;
         repaired.push("recovered interrupted setup operation".to_owned());
     }
     let installation = db
@@ -343,6 +381,7 @@ pub async fn doctor() -> Result<DoctorOutcome, RuntimeError> {
 }
 
 pub async fn daemon() -> Result<ExitCode, RuntimeError> {
+    CredentialManager::forbid_prompts();
     let paths = LocalPaths::discover().map_err(local_error)?;
     ensure_local_layout(&paths).map_err(local_error)?;
     let db = LocalDatabase::open(&paths.state_db)
@@ -434,12 +473,16 @@ async fn activate_verified_bootstrap(
             "verified setup is missing installation_id",
         )
     })?;
-    let author_principal_id = payload.author_principal_id.clone().ok_or_else(|| {
-        RuntimeError::new(
-            CliErrorCode::LocalState,
-            "verified setup is missing author_principal_id",
-        )
-    })?;
+    let author_principal_id = payload
+        .previous_author_principal_id
+        .clone()
+        .or_else(|| payload.author_principal_id.clone())
+        .ok_or_else(|| {
+            RuntimeError::new(
+                CliErrorCode::LocalState,
+                "verified setup is missing author_principal_id",
+            )
+        })?;
     let credential_backend = payload.credential_backend.clone().ok_or_else(|| {
         RuntimeError::new(
             CliErrorCode::LocalState,
@@ -548,7 +591,13 @@ async fn reconcile_existing(
     db.save_service(service.to_record())
         .await
         .map_err(local_error)?;
-    build_setup_outcome(paths, installation, roots, service, backend)
+    let login_required = db
+        .identity()
+        .await
+        .map_err(local_error)?
+        .filter(|identity| identity.session_id.is_none())
+        .map(|identity| identity.username);
+    build_setup_outcome(paths, installation, roots, service, backend, login_required)
 }
 
 fn build_setup_outcome(
@@ -557,6 +606,7 @@ fn build_setup_outcome(
     roots: ResolvedHarnessRoots,
     service: ServiceStatus,
     backend: CredentialBackend,
+    login_required: Option<String>,
 ) -> Result<SetupOutcome, RuntimeError> {
     let unmanaged = detect_unmanaged_skills(paths, &roots).map_err(local_error)?;
     Ok(SetupOutcome {
@@ -575,6 +625,7 @@ fn build_setup_outcome(
             .into_iter()
             .map(|path| path.display().to_string())
             .collect(),
+        login_required,
     })
 }
 
@@ -699,7 +750,7 @@ fn now_unix_ms() -> i64 {
     i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
-fn force_file_credentials() -> bool {
+pub(crate) fn force_file_credentials() -> bool {
     std::env::var_os(denju_local::TEST_HOME_ENV).is_some()
         || std::env::var_os("DENJU_TEST_FILE_CREDENTIALS").is_some()
 }
@@ -722,9 +773,12 @@ fn local_error(error: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::new(CliErrorCode::LocalState, error.to_string()).recovery("denju doctor")
 }
 
-fn credential_error(error: impl std::fmt::Display) -> RuntimeError {
-    RuntimeError::new(CliErrorCode::CredentialUnavailable, error.to_string())
-        .recovery("denju doctor")
+fn credential_error(error: CredentialError) -> RuntimeError {
+    let mut error = crate::context::credential_error(error);
+    error
+        .recovery
+        .get_or_insert_with(|| "denju doctor".to_owned());
+    error
 }
 
 fn service_error(error: impl std::fmt::Display) -> RuntimeError {

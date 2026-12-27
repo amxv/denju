@@ -22,6 +22,7 @@ const KEYRING_INSTALL_USER: &str = "installation";
 const KEYRING_SESSION_USER: &str = "session";
 static CREDENTIAL_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static NATIVE_STORE_READY: AtomicBool = AtomicBool::new(false);
+static PROMPTS_FORBIDDEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct InstallCredential([u8; 32]);
@@ -132,6 +133,13 @@ impl FromStr for CredentialBackend {
 pub struct CredentialManager;
 
 impl CredentialManager {
+    /// Makes this process report a locked Secret Service keyring instead of asking to unlock
+    /// it. A background service has nobody to answer, and gnome-keyring leaks one open file
+    /// for every question it cannot show.
+    pub fn forbid_prompts() {
+        PROMPTS_FORBIDDEN.store(true, Ordering::Relaxed);
+    }
+
     pub fn store(
         paths: &LocalPaths,
         credential: &InstallCredential,
@@ -269,6 +277,13 @@ fn with_native_entry<T>(
     user: &str,
     op: impl FnOnce(Entry) -> Result<T, keyring_core::Error>,
 ) -> Result<T, CredentialError> {
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    if PROMPTS_FORBIDDEN.load(Ordering::Relaxed) {
+        ensure_unlocked(user)?;
+    }
     if !NATIVE_STORE_READY.load(Ordering::Relaxed) {
         configure_native_store()?;
         NATIVE_STORE_READY.store(true, Ordering::Relaxed);
@@ -281,6 +296,28 @@ fn with_native_entry<T>(
         NATIVE_STORE_READY.store(false, Ordering::Relaxed);
     }
     Ok(result?)
+}
+
+/// The keyring store unlocks whatever it finds, which opens a prompt. Searching alone never does.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
+fn ensure_unlocked(user: &str) -> Result<(), CredentialError> {
+    use secret_service::{EncryptionType, blocking::SecretService};
+
+    let unavailable =
+        |error: secret_service::Error| keyring_core::Error::PlatformFailure(Box::new(error));
+    // No secret crosses this connection, so it needs no encrypted session.
+    let keyring = SecretService::connect(EncryptionType::Plain).map_err(unavailable)?;
+    let found = keyring
+        .search_items([("service", KEYRING_SERVICE), ("username", user)].into())
+        .map_err(unavailable)?;
+    if found.locked.is_empty() {
+        Ok(())
+    } else {
+        Err(CredentialError::KeyringLocked)
+    }
 }
 
 fn configure_native_store() -> Result<(), CredentialError> {
@@ -373,6 +410,8 @@ const fn file_fallback_allowed() -> bool {
 pub enum CredentialError {
     #[error("credential store error: {0}")]
     Keyring(#[from] keyring_core::Error),
+    #[error("the system keyring is locked")]
+    KeyringLocked,
     #[error("credential file error: {0}")]
     Io(#[from] io::Error),
     #[error("install credential has invalid hex: {0}")]
@@ -389,6 +428,16 @@ pub enum CredentialError {
     NativeUnavailable,
     #[error("credential access lock was poisoned")]
     LockPoisoned,
+}
+
+impl CredentialError {
+    /// Whether the system keyring failed, rather than a credential file or a stored value.
+    pub const fn is_keyring_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Keyring(_) | Self::KeyringLocked | Self::NativeUnavailable
+        )
+    }
 }
 
 #[cfg(test)]

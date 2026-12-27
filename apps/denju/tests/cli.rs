@@ -127,6 +127,13 @@ fn subcommand_help_short_circuits_required_arguments() {
 }
 
 #[test]
+fn setup_yes_only_goes_with_file_credentials() {
+    let output = denju(&["setup", "--yes"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("required arguments"));
+}
+
+#[test]
 fn json_identity_commands_never_prompt_for_human_secrets() {
     for args in [
         vec!["--json", "claim", "@alice"],
